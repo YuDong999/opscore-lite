@@ -11,6 +11,7 @@ import ContextMenu, { type ContextMenuItem } from '../../components/common/Conte
 import { useConfirm } from '../../lib/hooks/useConfirm'
 import { SqlPreviewBody } from '../../components/common/SqlPreview'
 import { copyText } from '../../lib/clipboard'
+import { Modal } from '../../components/common/Modal'
 
 // 系统库/系统对象判定: 灰色置底便于识别
 function isSysDbName(name: string): boolean {
@@ -30,10 +31,6 @@ function fmtCount(n: number): string {
   return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M'
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
 // ── 第二层导航页签(GoNavi 类别过滤): 全部/表/视图/序列/函数/存储包/事件 ──
 type ObjCategory = 'all' | 'table' | 'view' | 'sequence' | 'function' | 'procedure' | 'event'
 const OBJ_CATEGORY_ORDER: ObjCategory[] = ['all', 'table', 'view', 'sequence', 'function', 'procedure', 'event']
@@ -46,7 +43,7 @@ const DB_KIND_PER_GROUP: Partial<Record<ObjCategory, DbObject['kind']>> = {
 const GROUP_ITEM_LEVEL: Record<Exclude<ObjCategory, 'all'>, TreeNodeLevel> = {
   table: 'table', view: 'view', sequence: 'sequence', function: 'function', procedure: 'procedure', event: 'event',
 }
-// 单击可查看 DDL 的对象级(单击打开 DDL 新窗口)
+// 单击可查看 DDL 的对象级(在应用内弹窗查看)
 const OBJ_LEVEL_TO_KIND: Partial<Record<TreeNodeLevel, DbObject['kind']>> = {
   view: 'VIEW', function: 'FUNCTION', procedure: 'PROCEDURE', event: 'EVENT', trigger: 'TRIGGER', sequence: 'SEQUENCE',
 }
@@ -161,6 +158,7 @@ export default function ConnectionTree({
   const [dbCache, setDbCache] = useState<Record<string, string[]>>({})
   const [tablesCache, setTablesCache] = useState<Record<string, DbObjectsCache>>({})
   const [menu, setMenu] = useState<{ x: number; y: number; node: TreeNode } | null>(null)
+  const [ddlView, setDdlView] = useState<{ title: string; sql: string } | null>(null)
   const [testing, setTesting] = useState<string | null>(null)
   const [activeKey, setActiveKey] = useState<string | null>(null)
   // GoNavi 第二层类别页签: 全部/表/视图/序列/函数/存储包/事件(过滤树显示)
@@ -297,29 +295,15 @@ export default function ConnectionTree({
     })
   }
 
-  // 函数/存储过程/事件/触发器/序列: 单击在新窗口打开 DDL(轻量, 便于复制)
+  // 函数/存储过程/事件/触发器/序列: 单击在应用内弹窗查看 DDL
   const viewObjectDdl = async (node: TreeNode) => {
     if (!node.conn || !node.db || !node.table) return
     const kind = OBJ_LEVEL_TO_KIND[node.level]
     if (!kind) return
-    // 必须在用户点击的同步调用栈里开窗，否则 await 之后 window.open 会被弹窗拦截。
-    const win = window.open('', '_blank')
     try {
       const ddl = await getObjectDefinition(node.conn.id, node.db, node.table, kind)
-      if (win) {
-        win.document.write(
-          `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(node.table)} — DDL</title>` +
-          `<style>body{margin:24px;background:#0f1115;color:#d4d4d4;font:13px/1.7 Consolas,Menlo,monospace;white-space:pre-wrap;word-break:break-all;}</style></head>` +
-          `<body>${escapeHtml(ddl || '(无 DDL)')}</body></html>`,
-        )
-        win.document.close()
-        notify(true, '已在新窗口打开 DDL')
-      } else {
-        const ok = await copyText(ddl)
-        notify(ok, ok ? '已复制 DDL 到剪贴板' : '复制 DDL 失败：浏览器未允许访问剪贴板')
-      }
+      setDdlView({ title: `${node.db}.${node.table}`, sql: ddl || '(无 DDL)' })
     } catch (e: any) {
-      win?.close()
       notify(false, '获取 DDL 失败: ' + (e?.message || e))
     }
   }
@@ -1030,6 +1014,24 @@ export default function ConnectionTree({
         </div>
       )}
       {confirmEl}
+      {ddlView && (
+        <Modal
+          onClose={() => setDdlView(null)}
+          title={<>{ddlView.title} <span className="dim" style={{ fontWeight: 400 }}>DDL</span></>}
+          showClose={false}
+          maxWidth={920}
+          style={{ width: 'min(58rem, 100%)' }}
+          footer={<>
+            <button className="btn-glass-soft" onClick={() => setDdlView(null)}>关闭</button>
+            <button className="btn btn-accent" onClick={async () => {
+              const ok = await copyText(ddlView.sql)
+              notify(ok, ok ? '已复制 DDL 到剪贴板' : '复制 DDL 失败：浏览器未允许访问剪贴板')
+            }}>复制 DDL</button>
+          </>}
+        >
+          <pre className="db-doc-ddl" style={{ maxHeight: '58vh', whiteSpace: 'pre-wrap', wordBreak: 'break-word', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>{ddlView.sql}</pre>
+        </Modal>
+      )}
     </div>
   )
 }
