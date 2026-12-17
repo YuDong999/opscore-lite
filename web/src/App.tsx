@@ -75,6 +75,15 @@ export default function App() {
   const [modules, setModules] = useState<Manifest[]>([])
   const [authRequired, setAuthRequired] = useState<boolean | null>(null)
   const [authError, setAuthError] = useState<string>('')
+  // 侧栏折叠: 只留图标栏 (localStorage 记忆, 刷新/重开不丢)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem('sidebar-collapsed') === '1' } catch { return false }
+  })
+  const toggleSidebar = () => setSidebarCollapsed((v) => {
+    const n = !v
+    try { localStorage.setItem('sidebar-collapsed', n ? '1' : '0') } catch { /* ignore */ }
+    return n
+  })
 
   useEffect(() => {
     fetch('/api/auth/token')
@@ -116,8 +125,8 @@ export default function App() {
 
   return (
     <div className="layout">
-      <aside className="sidebar">
-        <div className="brand">
+      <aside className={`sidebar${sidebarCollapsed ? ' collapsed' : ''}`}>
+        <div className="brand" title={sidebarCollapsed ? 'OpsCore · 运维控制台' : undefined}>
           <span className="brand-dot" />
           <div>
             <div className="brand-name">OpsCore</div>
@@ -128,7 +137,8 @@ export default function App() {
         <div className="nav-group-label">核心模块</div>
         <nav>
           {core.map((m) => (
-            <NavLink key={m.id} to={m.routePath} className="nav-item">
+            <NavLink key={m.id} to={m.routePath} className="nav-item"
+              title={sidebarCollapsed ? `${m.name} — ${m.description}` : undefined}>
               <span className="nav-icon">{icon(m.icon, 20)}</span>
               <span className="nav-text">
                 <span className="nav-title">{m.name}</span>
@@ -143,7 +153,8 @@ export default function App() {
             <div className="nav-group-label">插件</div>
             <nav>
               {plugins.map((m) => (
-                <NavLink key={m.id} to={m.routePath} className="nav-item nav-item-plugin">
+                <NavLink key={m.id} to={m.routePath} className="nav-item nav-item-plugin"
+                  title={sidebarCollapsed ? `${m.name} — ${m.description}` : undefined}>
                   <span className="nav-icon">{icon(m.icon, 16)}</span>
                   <span className="nav-text">
                     <span className="nav-title">{m.name}</span>
@@ -156,20 +167,39 @@ export default function App() {
         )}
         <div className="sidebar-foot">编译期内置 · 其余可插拔</div>
 
-        <nav style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-          <NavLink to="/settings" className="nav-item" style={{ fontSize:'0.8125rem', opacity: 0.7 }}>
-            <span className="nav-icon">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        <div className="sidebar-bottom">
+          <nav>
+            <NavLink to="/settings" className="nav-item" style={{ fontSize:'0.8125rem', opacity: 0.7 }}
+              title={sidebarCollapsed ? '设置 — 主题 · 认证' : undefined}>
+              <span className="nav-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+              </span>
+              <span className="nav-text">
+                <span className="nav-title">设置</span>
+                <span className="nav-desc">主题 · 认证</span>
+              </span>
+            </NavLink>
+          </nav>
+          <button className="sidebar-collapse-btn" onClick={toggleSidebar}
+            title={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-expanded={!sidebarCollapsed}>
+            {sidebarCollapsed ? (
+              /* 展开: |>  (竖线 + 右箭头) */
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5 4v16" /><path d="m9 6 6 6-6 6" />
               </svg>
-            </span>
-            <span className="nav-text">
-              <span className="nav-title">设置</span>
-              <span className="nav-desc">主题 · 认证</span>
-            </span>
-          </NavLink>
-        </nav>
+            ) : (
+              /* 收起: <|  (左箭头 + 竖线) */
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M19 4v16" /><path d="m15 6-6 6 6 6" />
+              </svg>
+            )}
+          </button>
+        </div>
       </aside>
 
       <div className="main">

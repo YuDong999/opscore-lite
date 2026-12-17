@@ -701,6 +701,9 @@ func registerCoreModules(r *registry.Registry) {
 			{Path: "/api/plugins/containers/k8s/node-join-command", Handler: handlers.K8sNodeJoinCommandHandler},
 			{Path: "/api/plugins/containers/k8s/feature-flags", Handler: handlers.K8sFeatureFlagsHandler},
 			{Path: "/api/plugins/containers/k8s/crds", Handler: handlers.K8sCRDsHandler},
+			{Path: "/api/plugins/containers/k8s/topology", Handler: handlers.K8sTopologyHandler},
+			{Path: "/api/plugins/containers/k8s/argo/applications", Handler: handlers.K8sArgoApplicationsHandler},
+			{Path: "/api/plugins/containers/k8s/operator/overview", Handler: handlers.K8sOperatorOverviewHandler},
 			// WS 通道
 			{Path: "/api/plugins/containers/k8s/pod/exec/ws", Handler: handlers.K8sPodExecWSHandler},
 			{Path: "/api/plugins/containers/k8s/pod/logs/stream", Handler: handlers.K8sPodLogsStreamWSHandler},

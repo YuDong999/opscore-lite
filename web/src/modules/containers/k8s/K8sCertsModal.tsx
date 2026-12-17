@@ -88,9 +88,27 @@ const TYPE_LABEL: Record<string, string> = {
   'sa-public-key': 'SA公钥',
 }
 
+// 解析后端 remain 文本("275d 5h"/"3h"/"12m"/"已过期 …") → 剩余天数; 认不出返回 null
+// 之前用 /^\d+d/ 判"30 天内到期" → "275d 5h" 也被算成临期(10 份30天内到期) —— 现在按天数真值判
+function remainDays(remain: string): number | null {
+  if (!remain) return null
+  if (remain.startsWith('已过期')) return -1
+  let m = remain.match(/^(\d+)d\s*(\d+)h$/)
+  if (m) return Number(m[1]) + Number(m[2]) / 24
+  m = remain.match(/^(\d+)d$/)
+  if (m) return Number(m[1])
+  m = remain.match(/^(\d+)h$/)
+  if (m) return Number(m[1]) / 24
+  m = remain.match(/^(\d+)m$/)
+  if (m) return Number(m[1]) / 1440
+  return null
+}
+
 function remainColor(remain: string): string {
-  if (remain.startsWith('已过期')) return 'var(--danger, #e5484d)'
-  if (/^\d+h/.test(remain) || /^0d/.test(remain)) return 'var(--warn, #f2a52b)'
+  const d = remainDays(remain)
+  if (d === null) return undefined as any
+  if (d < 0) return 'var(--danger, #e5484d)'
+  if (d <= 30) return 'var(--warn, #f2a52b)'
   return undefined as any
 }
 
@@ -158,7 +176,7 @@ export default function K8sCertsModal({ cluster, clusterName, onClose, onMsg }: 
       setPlanRes(res)
       if (res.ok && res.plan) {
         // 默认勾选: 可续 且 过期/临期(<30d); CA/不可续的天然排除
-        const def = new Set<string>(res.plan.filter((c) => c.renewable && (c.remain.startsWith('已过期') || /^\d+d/.test(c.remain))).map((c) => c.path))
+        const def = new Set<string>(res.plan.filter((c) => c.renewable && (() => { const d = remainDays(c.remain); return d !== null && d <= 30 })()).map((c) => c.path))
         setChecked(def)
       }
     } catch (e) {
@@ -223,7 +241,10 @@ export default function K8sCertsModal({ cluster, clusterName, onClose, onMsg }: 
   }
 
   const expired = (data?.certs || []).filter((c) => c.remain.startsWith('已过期'))
-  const soon = (data?.certs || []).filter((c) => !c.remain.startsWith('已过期') && /^\d+d/.test(c.remain))
+  const soon = (data?.certs || []).filter((c) => {
+    const d = remainDays(c.remain)
+    return d !== null && d >= 0 && d <= 30
+  })
   const flavor = data?.install?.flavor
   const arenewable = flavor === undefined || flavor === 'kubeadm'
   const isBinary = flavor === 'binary'

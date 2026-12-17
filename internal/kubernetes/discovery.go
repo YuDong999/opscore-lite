@@ -270,7 +270,10 @@ func (m *Manager) ResolveGVR(id, res string) (schema.GroupVersionResource, Scope
 		scope := ScopeNamespaced
 		switch res {
 		case "nodes", "namespaces", "persistentvolumes", "storageclasses", "ingressclasses",
-			"clusterroles", "clusterrolebindings", "priorityclasses":
+			"clusterroles", "clusterrolebindings", "priorityclasses", "customresourcedefinitions",
+			"certificatesigningrequests", "runtimeclasses", "csidrivers", "csinodes", "volumeattachments",
+			"mutatingwebhookconfigurations", "validatingwebhookconfigurations", "apiservices",
+			"flowschemas", "prioritylevelconfigurations":
 			scope = ScopeCluster
 		}
 		return gvr, scope, nil

@@ -352,7 +352,7 @@ func formatDur(d time.Duration) string {
 	days := int(d.Hours()) / 24
 	h := int(d.Hours()) % 24
 	if days > 0 {
-		return fmt.Sprintf("%dd%dh", days, h)
+		return fmt.Sprintf("%dd %dh", days, h)
 	}
 	if d.Hours() >= 1 {
 		return fmt.Sprintf("%dh", int(d.Hours()))

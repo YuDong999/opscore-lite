@@ -10,6 +10,9 @@ import { GaugeCard } from '../../../components/common/GaugeCard'
 import { Modal } from '../../../components/common/Modal'
 import EChart from '../../../charts/EChart'
 import K8sActionPanel from './K8sActionPanel'
+import K8sTopology from './TopologyPanel'
+import ArgoPanel from './ArgoPanel'
+import OperatorPanel from './OperatorPanel'
 import type { ActionSpec } from './K8sActionPanel'
 import ExecTerminalModal from './ExecTerminalModal'
 import K8sCertsModal from './K8sCertsModal'
@@ -55,12 +58,19 @@ interface K8sCluster {
 
 type K8sRes =
   | 'overview'
+  | 'topology'
+  | 'argo'
+  | 'operator'
   | 'helm'
   | 'pods' | 'deployments' | 'statefulsets' | 'daemonsets' | 'replicasets' | 'jobs' | 'cronjobs'
-  | 'services' | 'ingresses' | 'ingressclasses'
+  | 'controllerrevisions' | 'podtemplates' | 'replicationcontrollers'
+  | 'services' | 'ingresses' | 'ingressclasses' | 'endpoints' | 'endpointslices'
   | 'configmaps' | 'secrets'
   | 'persistentvolumes' | 'persistentvolumeclaims' | 'storageclasses'
-  | 'nodes' | 'namespaces' | 'events'
+  | 'csidrivers' | 'csinodes' | 'csistoragecapacities' | 'volumeattachments'
+  | 'nodes' | 'namespaces' | 'events' | 'customresourcedefinitions' | 'leases' | 'certificatesigningrequests'
+  | 'runtimeclasses' | 'mutatingwebhookconfigurations' | 'validatingwebhookconfigurations'
+  | 'apiservices' | 'flowschemas' | 'prioritylevelconfigurations'
   | 'networkpolicies' | 'resourcequotas' | 'horizontalpodautoscalers' | 'poddisruptionbudgets' | 'limitranges' | 'priorityclasses'
   | 'serviceaccounts' | 'roles' | 'rolebindings' | 'clusterroles' | 'clusterrolebindings'
 
@@ -74,14 +84,21 @@ const RES_GROUPS: { key: string; label: string; icon: React.ReactNode; defaultOp
     { res: 'replicasets', title: 'ReplicaSets' },
     { res: 'jobs', title: 'Jobs' },
     { res: 'cronjobs', title: 'CronJobs' },
+    { res: 'controllerrevisions', title: 'ControllerRevisions' },
+    { res: 'podtemplates', title: 'PodTemplates' },
+    { res: 'replicationcontrollers', title: 'ReplicationControllers' },
   ]},
   { key: 'apps', label: '应用管理', icon: <SideIcon paths={ICON_APPS} />, defaultOpen: false, items: [
     { res: 'helm', title: 'Helm Releases' },
+    { res: 'argo', title: 'Argo CD 应用' },
+    { res: 'operator', title: 'Operator (OLM)' },
   ]},
   { key: 'network', label: '网络', icon: <SideIcon paths={ICON_NETWORK} />, defaultOpen: true, items: [
     { res: 'services', title: 'Services' },
     { res: 'ingresses', title: 'Ingresses' },
     { res: 'ingressclasses', title: 'IngressClasses' },
+    { res: 'endpoints', title: 'Endpoints' },
+    { res: 'endpointslices', title: 'EndpointSlices' },
   ]},
   { key: 'config', label: '配置', icon: <SideIcon paths={ICON_CONFIG} />, defaultOpen: false, items: [
     { res: 'configmaps', title: 'ConfigMaps' },
@@ -91,12 +108,27 @@ const RES_GROUPS: { key: string; label: string; icon: React.ReactNode; defaultOp
     { res: 'persistentvolumes', title: 'PersistentVolumes' },
     { res: 'persistentvolumeclaims', title: 'PersistentVolumeClaims' },
     { res: 'storageclasses', title: 'StorageClasses' },
+    { res: 'csidrivers', title: 'CSIDrivers' },
+    { res: 'csinodes', title: 'CSINodes' },
+    { res: 'csistoragecapacities', title: 'CSIStorageCapacities' },
+    { res: 'volumeattachments', title: 'VolumeAttachments' },
   ]},
   { key: 'cluster', label: '集群', icon: <SideIcon paths={ICON_CLUSTER} sw={1.5} />, defaultOpen: true, items: [
     { res: 'nodes', title: 'Nodes' },
     { res: 'namespaces', title: 'Namespaces' },
+    { res: 'customresourcedefinitions', title: 'CRD 定义' },
+    { res: 'leases', title: 'Leases' },
+    { res: 'certificatesigningrequests', title: 'CSR 证书请求' },
     { res: 'priorityclasses', title: 'PriorityClasses' },
     { res: 'events', title: 'Events' },
+  ]},
+  { key: 'extension', label: '扩展与准入', icon: <SideIcon paths={ICON_POLICY} sw={1.5} />, defaultOpen: false, items: [
+    { res: 'mutatingwebhookconfigurations', title: 'MutatingWebhooks' },
+    { res: 'validatingwebhookconfigurations', title: 'ValidatingWebhooks' },
+    { res: 'apiservices', title: 'APIServices' },
+    { res: 'runtimeclasses', title: 'RuntimeClasses' },
+    { res: 'flowschemas', title: 'FlowSchemas' },
+    { res: 'prioritylevelconfigurations', title: 'PriorityLevelConfigurations' },
   ]},
   { key: 'policy', label: '策略与扩缩容', icon: <SideIcon paths={ICON_POLICY} sw={1.5} />, defaultOpen: false, items: [
     { res: 'horizontalpodautoscalers', title: 'HPA 自动扩缩' },
@@ -114,7 +146,9 @@ const RES_GROUPS: { key: string; label: string; icon: React.ReactNode; defaultOp
   ]},
 ]
 
-const NSLESS = new Set<K8sRes>(['nodes', 'namespaces', 'events', 'persistentvolumes', 'storageclasses', 'clusterroles', 'clusterrolebindings', 'priorityclasses', 'ingressclasses'])
+const NSLESS = new Set<K8sRes>(['nodes', 'namespaces', 'events', 'customresourcedefinitions', 'persistentvolumes', 'storageclasses', 'clusterroles', 'clusterrolebindings', 'priorityclasses', 'ingressclasses',
+  'certificatesigningrequests', 'runtimeclasses', 'csidrivers', 'csinodes', 'volumeattachments',
+  'mutatingwebhookconfigurations', 'validatingwebhookconfigurations', 'apiservices', 'flowschemas', 'prioritylevelconfigurations'])
 
 // events 聚合行 object:"Kind/Name" → 关联对象定位(kind→详情类型 / 资源类型)
 const EVENT_MODAL: Record<string, 'pod' | 'workload' | 'yaml' | 'node'> = {
@@ -245,6 +279,71 @@ const COLS: Partial<Record<K8sRes, Col[]>> = {
   clusterrolebindings: [
     ['name', '名称', 24, 'mono'],
     ['role', '绑定角色', 22, 'mono'], ['subjects', '主体', 30, 'dim'], ['age', '年龄', 10, 'dim'],
+  ],
+  // CRD 定义: name = <plural>.<group>; versions 带 * 为 storage 版本
+  customresourcedefinitions: [
+    ['name', '名称 (plural.group)', 32, 'mono'],
+    ['group', 'Group', 16, 'dim'], ['kind', 'Kind', 11, 'mono'], ['scope', 'Scope', 13, 'dim'],
+    ['versions', 'Versions', 13, 'dim'], ['age', '年龄', 7, 'dim'],
+  ],
+  // ── 第二批内置资源 ──
+  endpoints: [
+    ['name', '名称', 26, 'mono'], ['namespace', '命名空间', 16, 'dim'],
+    ['addresses', '后端地址', 40, 'dim'], ['count', '数量', 8], ['age', '年龄', 10, 'dim'],
+  ],
+  endpointslices: [
+    ['name', '名称', 26, 'mono'], ['namespace', '命名空间', 16, 'dim'],
+    ['addresses', '地址', 30, 'dim'], ['ports', '端口', 10, 'mono'], ['endpoints', '端点数', 8], ['age', '年龄', 10, 'dim'],
+  ],
+  leases: [
+    ['name', '名称', 28, 'mono'], ['namespace', '命名空间', 14, 'dim'],
+    ['holder', '持有者', 30, 'dim'], ['renew', '续租', 12, 'dim'], ['age', '年龄', 10, 'dim'],
+  ],
+  certificatesigningrequests: [
+    ['name', '名称', 30, 'mono'], ['signer', 'Signer', 26, 'dim'],
+    ['requester', '申请人', 20, 'dim'], ['state', '状态', 12, 'status'], ['age', '年龄', 12, 'dim'],
+  ],
+  runtimeclasses: [
+    ['name', '名称', 30, 'mono'], ['handler', 'Handler', 30, 'dim'], ['age', '年龄', 20, 'dim'],
+  ],
+  csidrivers: [
+    ['name', '名称', 40, 'mono'], ['attach', 'AttachRequired', 16], ['podInfo', 'PodInfoOnMount', 16], ['age', '年龄', 14, 'dim'],
+  ],
+  csinodes: [
+    ['name', '名称', 30, 'mono'], ['drivers', '驱动数', 10], ['driverNames', '驱动', 44, 'dim'], ['age', '年龄', 12, 'dim'],
+  ],
+  csistoragecapacities: [
+    ['name', '名称', 28, 'mono'], ['namespace', '命名空间', 16, 'dim'],
+    ['storageClass', 'StorageClass', 20, 'mono'], ['capacity', '容量', 14], ['age', '年龄', 12, 'dim'],
+  ],
+  volumeattachments: [
+    ['name', '名称', 32, 'mono'], ['node', '节点', 20, 'dim'],
+    ['volume', 'PV', 22, 'mono'], ['attached', '已挂载', 10], ['age', '年龄', 12, 'dim'],
+  ],
+  mutatingwebhookconfigurations: [
+    ['name', '名称', 44, 'mono'], ['webhooks', 'Webhook 数', 12], ['age', '年龄', 16, 'dim'],
+  ],
+  validatingwebhookconfigurations: [
+    ['name', '名称', 44, 'mono'], ['webhooks', 'Webhook 数', 12], ['age', '年龄', 16, 'dim'],
+  ],
+  apiservices: [
+    ['name', '名称', 34, 'mono'], ['groupVersion', 'GroupVersion', 26, 'dim'],
+    ['available', 'Available', 12, 'status'], ['age', '年龄', 12, 'dim'],
+  ],
+  flowschemas: [
+    ['name', '名称', 40, 'mono'], ['precedence', '优先级', 14], ['age', '年龄', 20, 'dim'],
+  ],
+  prioritylevelconfigurations: [
+    ['name', '名称', 40, 'mono'], ['type', '类型', 14, 'dim'], ['shares', '并发份额', 14], ['age', '年龄', 16, 'dim'],
+  ],
+  controllerrevisions: [
+    ['name', '名称', 34, 'mono'], ['namespace', '命名空间', 18, 'dim'], ['revision', 'Revision', 12], ['age', '年龄', 14, 'dim'],
+  ],
+  podtemplates: [
+    ['name', '名称', 34, 'mono'], ['namespace', '命名空间', 20, 'dim'], ['containers', '容器数', 12], ['age', '年龄', 14, 'dim'],
+  ],
+  replicationcontrollers: [
+    ['name', '名称', 34, 'mono'], ['namespace', '命名空间', 20, 'dim'], ['replicas', '副本', 12], ['age', '年龄', 14, 'dim'],
   ],
 }
 
@@ -480,8 +579,12 @@ export default function K8sModule({ onMsg }: { onMsg?: (m: string) => void }) {
   }
 
   const toggleFold = (key: string) => {
+    const defaultOpen = RES_GROUPS.find((g) => g.key === key)?.defaultOpen ?? false
     setFolded((f) => {
-      const next = { ...f, [key]: !f[key] }
+      // 之前是 !f[key]: 默认折叠(defaultOpen=false)的分组 f[key]=undefined → !undefined=true → 仍是折叠,
+      // 结果第一次点击没反应要点两次。按 isFolded 的当前值取反才正确。
+      const cur = isFolded(f, key, defaultOpen)
+      const next = { ...f, [key]: !cur }
       localStorage.setItem(FOLD_KEY, JSON.stringify(next))
       return next
     })
@@ -538,7 +641,7 @@ export default function K8sModule({ onMsg }: { onMsg?: (m: string) => void }) {
   useEffect(loadCrds, [clusterID])
 
   const loadRows = () => {
-    if (!clusterID || res === 'overview' || res === 'helm') return
+    if (!clusterID || res === 'overview' || res === 'helm' || res === 'topology' || res === 'argo' || res === 'operator') return
     setLoading(true)
     if (res === 'events') {
       const nsQ = ns === 'all' ? '' : `&ns=${encodeURIComponent(ns)}`
@@ -647,6 +750,9 @@ export default function K8sModule({ onMsg }: { onMsg?: (m: string) => void }) {
           <div className="k8s-side-item k8s-top-item" onClick={() => setRes('overview' as any)} data-res="overview">
             <span>概览</span>
           </div>
+          <div className="k8s-side-item k8s-top-item" onClick={() => setRes('topology' as any)} data-res="topology">
+            <span>资源拓扑</span>
+          </div>
           <div className="k8s-side-item k8s-top-item" onClick={() => setCertModalOpen(true)} data-res="certs">
             <span>证书</span>
           </div>
@@ -705,6 +811,12 @@ export default function K8sModule({ onMsg }: { onMsg?: (m: string) => void }) {
           />
         ) : res === 'overview' ? (
           <K8sOverview clusterID={clusterID} clusterName={cluster.name} />
+        ) : res === 'topology' ? (
+          <K8sTopology clusterID={clusterID} namespaces={namespaces} />
+        ) : res === 'argo' ? (
+          <ArgoPanel clusterID={clusterID} />
+        ) : res === 'operator' ? (
+          <OperatorPanel clusterID={clusterID} />
         ) : res === 'helm' ? (
           <HelmPanel clusterID={clusterID} onMsg={onMsg!} />
         ) : (

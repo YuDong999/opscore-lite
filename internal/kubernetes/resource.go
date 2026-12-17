@@ -58,6 +58,25 @@ var (
 	gvrClusterRoles  = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}
 	gvrRoleBindings  = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}
 	gvrCRBindings    = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}
+	gvrCRDs          = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	// 第二批内置资源 (2026-12-17)
+	gvrEndpoints       = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "endpoints"}
+	gvrEndpointSlices  = schema.GroupVersionResource{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}
+	gvrLeases          = schema.GroupVersionResource{Group: "coordination.k8s.io", Version: "v1", Resource: "leases"}
+	gvrCSRs            = schema.GroupVersionResource{Group: "certificates.k8s.io", Version: "v1", Resource: "certificatesigningrequests"}
+	gvrRuntimeClasses  = schema.GroupVersionResource{Group: "node.k8s.io", Version: "v1", Resource: "runtimeclasses"}
+	gvrCSIDrivers      = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csidrivers"}
+	gvrCSINodes        = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csinodes"}
+	gvrCSICapacities   = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csistoragecapacities"}
+	gvrVolAttachments  = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "volumeattachments"}
+	gvrMutatingWH      = schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"}
+	gvrValidatingWH    = schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}
+	gvrAPIServices     = schema.GroupVersionResource{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"}
+	gvrFlowSchemas     = schema.GroupVersionResource{Group: "flowcontrol.apiserver.k8s.io", Version: "v1beta3", Resource: "flowschemas"}
+	gvrPriorityLevels  = schema.GroupVersionResource{Group: "flowcontrol.apiserver.k8s.io", Version: "v1beta3", Resource: "prioritylevelconfigurations"}
+	gvrControllerRevs  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "controllerrevisions"}
+	gvrPodTemplates    = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "podtemplates"}
+	gvrReplicationCtrs = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "replicationcontrollers"}
 )
 
 // ValidResource 校验资源名白名单。
@@ -69,7 +88,12 @@ func ValidResource(res string) bool {
 		"nodes", "namespaces", "events",
 		"networkpolicies", "resourcequotas", "ingressclasses",
 		"horizontalpodautoscalers", "poddisruptionbudgets", "limitranges", "priorityclasses",
-		"serviceaccounts", "roles", "rolebindings", "clusterroles", "clusterrolebindings":
+		"serviceaccounts", "roles", "rolebindings", "clusterroles", "clusterrolebindings",
+		"customresourcedefinitions",
+		"endpoints", "endpointslices", "leases", "certificatesigningrequests", "runtimeclasses",
+		"csidrivers", "csinodes", "csistoragecapacities", "volumeattachments",
+		"mutatingwebhookconfigurations", "validatingwebhookconfigurations", "apiservices",
+		"flowschemas", "prioritylevelconfigurations", "controllerrevisions", "podtemplates", "replicationcontrollers":
 		return true
 	}
 	return false
@@ -135,6 +159,42 @@ func gvrOf(res string) schema.GroupVersionResource {
 		return gvrRoleBindings
 	case "clusterrolebindings":
 		return gvrCRBindings
+	case "customresourcedefinitions":
+		return gvrCRDs
+	case "endpoints":
+		return gvrEndpoints
+	case "endpointslices":
+		return gvrEndpointSlices
+	case "leases":
+		return gvrLeases
+	case "certificatesigningrequests":
+		return gvrCSRs
+	case "runtimeclasses":
+		return gvrRuntimeClasses
+	case "csidrivers":
+		return gvrCSIDrivers
+	case "csinodes":
+		return gvrCSINodes
+	case "csistoragecapacities":
+		return gvrCSICapacities
+	case "volumeattachments":
+		return gvrVolAttachments
+	case "mutatingwebhookconfigurations":
+		return gvrMutatingWH
+	case "validatingwebhookconfigurations":
+		return gvrValidatingWH
+	case "apiservices":
+		return gvrAPIServices
+	case "flowschemas":
+		return gvrFlowSchemas
+	case "prioritylevelconfigurations":
+		return gvrPriorityLevels
+	case "controllerrevisions":
+		return gvrControllerRevs
+	case "podtemplates":
+		return gvrPodTemplates
+	case "replicationcontrollers":
+		return gvrReplicationCtrs
 	}
 	return schema.GroupVersionResource{}
 }
@@ -143,7 +203,10 @@ func gvrOf(res string) schema.GroupVersionResource {
 func nsFor(ns, res string) string {
 	switch res {
 	case "nodes", "namespaces", "persistentvolumes", "storageclasses", "ingressclasses",
-		"clusterroles", "clusterrolebindings", "priorityclasses":
+		"clusterroles", "clusterrolebindings", "priorityclasses", "customresourcedefinitions",
+		"certificatesigningrequests", "runtimeclasses", "csidrivers", "csinodes", "volumeattachments",
+		"mutatingwebhookconfigurations", "validatingwebhookconfigurations", "apiservices",
+		"flowschemas", "prioritylevelconfigurations":
 		return ""
 	default:
 		return ns
@@ -324,6 +387,9 @@ func rowOf(it *unstructured.Unstructured, res string, now time.Time) (map[string
 	name := it.GetName()
 	ns := it.GetNamespace()
 	age := humanAge(it.GetCreationTimestamp().Time, now)
+	if f, ok := extraRowFns[res]; ok {
+		return f(it.Object, name, ns, age), nil
+	}
 	switch res {
 	case "pods":
 		var p corev1.Pod
@@ -540,9 +606,59 @@ func rowOf(it *unstructured.Unstructured, res string, now time.Time) (map[string
 	case "ingressclasses":
 		controller, _, _ := unstructured.NestedString(it.Object, "spec", "controller")
 		return map[string]any{"name": name, "controller": controller, "age": age}, nil
+	case "customresourcedefinitions":
+		return crdDefRow(it.Object, name, age), nil
 	}
 	// CRD fallback: 返回 name/namespace/age + spec/status 关键字段 (label/keys/phase)
 	return crdRow(it.Object, name, ns, age)
+}
+
+// crdDefRow 一行 CRD 定义: 名称 = <plural>.<group>, 列给出 group/kind/scope/versions/age.
+// versions 里带 * 的是 storage 版本(与 kubectl get crd 的 STORED VERSIONS 同义)。
+func crdDefRow(obj map[string]any, name, age string) map[string]any {
+	group, _, _ := unstructured.NestedString(obj, "spec", "group")
+	scope, _, _ := unstructured.NestedString(obj, "spec", "scope")
+	kind, _, _ := unstructured.NestedString(obj, "spec", "names", "kind")
+	shortNames, _, _ := unstructured.NestedStringSlice(obj, "spec", "names", "shortNames")
+	versionsRaw, _, _ := unstructured.NestedSlice(obj, "spec", "versions")
+	vs := make([]string, 0, len(versionsRaw))
+	for _, v := range versionsRaw {
+		vm, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		n, _ := vm["name"].(string)
+		if n == "" {
+			continue
+		}
+		if st, _ := vm["storage"].(bool); st {
+			n += "*"
+		}
+		vs = append(vs, n)
+	}
+	established := ""
+	if conds, ok, _ := unstructured.NestedSlice(obj, "status", "conditions"); ok {
+		for _, c := range conds {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			if t, _ := cm["type"].(string); t == "Established" {
+				established, _ = cm["status"].(string)
+			}
+		}
+	}
+	row := map[string]any{
+		"name": name, "group": group, "kind": kind, "scope": scope,
+		"versions": strings.Join(vs, ", "), "age": age,
+	}
+	if len(shortNames) > 0 {
+		row["shortNames"] = strings.Join(shortNames, ", ")
+	}
+	if established != "" {
+		row["established"] = established
+	}
+	return row
 }
 
 // crdRow 通用 CRD 行: 不预设字段, 通用展示 name/namespace/age + 几个常见 spec 字段 (尽量通用).
@@ -1152,6 +1268,9 @@ var clusterScopedResources = map[string]bool{
 	"nodes": true, "namespaces": true, "persistentvolumes": true,
 	"storageclasses": true, "ingressclasses": true,
 	"clusterroles": true, "clusterrolebindings": true, "priorityclasses": true,
+	"certificatesigningrequests": true, "runtimeclasses": true, "csidrivers": true, "csinodes": true,
+	"volumeattachments": true, "mutatingwebhookconfigurations": true, "validatingwebhookconfigurations": true,
+	"apiservices": true, "flowschemas": true, "prioritylevelconfigurations": true,
 }
 
 // UpsertObject 通用创建/覆盖: obj 中 kind 决定 GVR; 集群级资源自动去 namespace。
