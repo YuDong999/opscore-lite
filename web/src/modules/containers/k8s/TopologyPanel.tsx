@@ -249,14 +249,22 @@ function TopoInner({ clusterID, namespaces }: Props) {
       })),
       ...headers,
     ]
-    const flowEdges: Edge[] = view.edges.map((e, i) => ({
-      id: 'e' + i, source: e.source, target: e.target,
-      type: 'smoothstep',
-      label: e.label || undefined,
-      ...edgeVisual(e.kind),
-      labelStyle: { fontSize: 10, fill: 'var(--text-dim)' },
-      labelBgStyle: { fill: 'var(--surface-solid)', fillOpacity: 0.85 },
-    }))
+    // Service 的 selector 会同时匹配多个 Pod：每个 Service→Pod 边都带同一个 selector 文本。
+    // 同一条边的多个分叉只保留一次标签，否则同一段文字会在同一列叠着渲染好几遍。
+    const seenLabels = new Set<string>()
+    const flowEdges: Edge[] = view.edges.map((e, i) => {
+      const labelKey = e.label ? `${e.kind || ''}|${e.source}|${e.label}` : ''
+      const showLabel = !!labelKey && !seenLabels.has(labelKey)
+      if (showLabel) seenLabels.add(labelKey)
+      return {
+        id: 'e' + i, source: e.source, target: e.target,
+        type: 'smoothstep',
+        label: showLabel ? e.label : undefined,
+        ...edgeVisual(e.kind),
+        labelStyle: { fontSize: 10, fill: 'var(--text-dim)' },
+        labelBgStyle: { fill: 'var(--surface-solid)', fillOpacity: 0.85 },
+      }
+    })
     setNodes(flowNodes); setEdges(flowEdges)
     setTimeout(() => { try { fitView({ padding: 0.06, minZoom: 0.55, maxZoom: 1.1, duration: 200 }) } catch { /* noop */ } }, 80)
     // eslint-disable-next-line react-hooks/exhaustive-deps
