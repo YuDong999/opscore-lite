@@ -3,6 +3,7 @@
 
 import { useState } from 'react'
 import { postJSON } from '../api/client'
+import { BrandMark } from './BrandMark'
 
 interface Props {
   onLogin: () => void  // 登录成功回调
@@ -47,7 +48,7 @@ export default function LoginPage({ onLogin }: Props) {
     }}>
       <div className="card" style={{ width:'23.75rem', padding: 32 }}>
         <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <div className="brand-dot" style={{ width:'2.5rem', height:'2.5rem', margin: '0 auto 0.75rem' }} />
+          <div className="brand-dot" style={{ width:'2.5rem', height:'2.5rem', margin: '0 auto 0.75rem' }}><BrandMark /></div>
           <h1 style={{ fontSize:'1.375rem', fontWeight: 800, margin: 0 }}>OpsCore</h1>
           <p style={{ fontSize:'0.8125rem', color: 'var(--text-dim)', margin: '0.25rem 0 0' }}>运维控制台 · 请验证身份</p>
         </div>

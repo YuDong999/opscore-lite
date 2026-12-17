@@ -504,14 +504,15 @@ body {
   width: 2rem;
   height: 2rem;
   border-radius: 0.75rem;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  box-shadow: 0 0 1.25rem var(--accent);
+  background: linear-gradient(135deg, #5261c9, #0ea5e9);
+  box-shadow: 0 0 1.25rem rgba(82, 97, 201, 0.45);
   display: grid;
   place-items: center;
   font-size: 1rem;
   font-weight: 700;
   color: #fff;
 }
+.brand-dot svg { display: block; width: 100%; height: 100%; }
 
 .brand-name { font-weight: 700; font-size: 1.125rem; letter-spacing: -0.0125rem; }
 .brand-sub { font-size: 0.75rem; color: var(--text-dim); }

@@ -5,6 +5,7 @@ import TopBar from './components/TopBar'
 import LoginPage from './components/LoginPage'
 import { HostProvider } from './components/HostContext'
 import { ToastProvider } from './components/Toast'
+import { BrandMark } from './components/BrandMark'
 
 const ResourcesModule = lazy(() => import('./modules/ResourcesModule'))
 const ServicesModule = lazy(() => import('./modules/ServicesModule'))
@@ -127,7 +128,7 @@ export default function App() {
     <div className="layout">
       <aside className={`sidebar${sidebarCollapsed ? ' collapsed' : ''}`}>
         <div className="brand" title={sidebarCollapsed ? 'OpsCore · 运维控制台' : undefined}>
-          <span className="brand-dot" />
+          <span className="brand-dot"><BrandMark /></span>
           <div>
             <div className="brand-name">OpsCore</div>
             <div className="brand-sub">运维控制台</div>
