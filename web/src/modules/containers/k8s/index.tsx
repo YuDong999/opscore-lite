@@ -21,6 +21,7 @@ import { useHost } from '../../../components/HostContext'
 import { fmtBytes } from '../../../lib/format'
 import { useTheme } from '../../../theme'
 import jsYaml from 'js-yaml'
+import { copyText } from '../../../lib/clipboard'
 
 // 侧栏分组图标 — 7 家混搭, 均为各库官方 path
 function SideIcon({ paths, sw = 2 }: { paths: string[]; sw?: number }) {
@@ -2794,11 +2795,10 @@ function NodeJoinModal({ cluster, onClose, onMsg }: { cluster: string; onClose: 
       .finally(() => setBusy(false))
   }
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(cmd)
+    if (await copyText(cmd)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch { onMsg('✗ 复制失败(请手动选择复制)') }
+    } else onMsg('✗ 复制失败(请手动选择复制)')
   }
   return (
     <Modal maxWidth={640} style={{ width: '90vw' }} onClose={onClose} showClose={false}>

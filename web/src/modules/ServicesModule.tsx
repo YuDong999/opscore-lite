@@ -7,6 +7,8 @@ import { useHost } from '../components/HostContext'
 import HostSelector from '../components/HostSelector'
 import Card from '../components/Card'
 import AppsSection from './AppsSection'
+import { useToast } from '../components/Toast'
+import { copyText } from '../lib/clipboard'
 
 interface ServiceInfo {
   id: string
@@ -53,21 +55,12 @@ export default function ServicesModule() {
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
   const [copied, setCopied] = useState(false)
   const [view, setView] = useState<'services' | 'apps'>('services')
+  const toast = useToast()
 
-  // 复制命令到剪贴板(兜底方案)
+  // 复制命令到剪贴板(HTTP 非安全上下文走 execCommand 兜底)
   const copyCmd = async (cmd: string) => {
-    try {
-      await navigator.clipboard.writeText(cmd)
-    } catch {
-      const ta = document.createElement('textarea')
-      ta.value = cmd
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-    }
+    const ok = await copyText(cmd)
+    if (!ok) { toast.error('复制失败：浏览器未允许访问剪贴板'); return }
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }

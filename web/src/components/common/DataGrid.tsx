@@ -11,6 +11,7 @@ import { SqlPreviewBody } from './SqlPreview'
 import { useConfirm } from '../../lib/hooks/useConfirm'
 import { useToast } from '../Toast'
 import { resolveTypeVisualKind, isNumericType } from '../../lib/dataGridTypes'
+import { copyText } from '../../lib/clipboard'
 
 // ── 数据网格通用类型(单一事实源在本组件; DatabaseManager/api 类型 re-export 自此处) ──
 export type ExportFormat = 'csv' | 'json' | 'xlsx'
@@ -307,6 +308,14 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
   // 失败与写锁走 toast。原先是原生 confirm()/alert(), 弹出来的东西跟全站不是一个体系。
   const { confirm, confirmEl } = useConfirm()
   const toast = useToast()
+  const copyWithFeedback = useCallback(async (text: string, label = '已复制') => {
+    if (await copyText(text)) {
+      setCopied(label)
+      setTimeout(() => setCopied(''), 1200)
+    } else {
+      toast.error('复制失败：浏览器未允许访问剪贴板')
+    }
+  }, [toast])
   const [detail, setDetail] = useState<{ r: number; c: number } | null>(null)
   // 详情弹窗编辑态(dbx 同模式): detailEdit=编辑中, detailDraft=草稿
   const [detailEdit, setDetailEdit] = useState(false)
@@ -755,12 +764,8 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
   }, [detail, backend, cellRefFor, toast])
 
   const copyCell = useCallback((v: any) => {
-    const text = renderCell(v)
-    navigator.clipboard?.writeText(text).then(() => {
-      setCopied('已复制')
-      setTimeout(() => setCopied(''), 1200)
-    }).catch(() => {})
-  }, [])
+    void copyWithFeedback(renderCell(v))
+  }, [copyWithFeedback])
 
   // 右键菜单: 同类项收进二级(ContextMenu 的 children, hover 展开)。
   // 排序/筛选/复制 放最上面有两层原因 —— 一是 dbx 就是这个顺序, 二是这三块里 筛选 有 11 项,
@@ -844,8 +849,8 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
       ...(filterChildren.length ? [{ label: '筛选', icon: <ActionIcon kind="filter" />, children: filterChildren } as ContextMenuItem] : []),
       { label: '复制', icon: <ActionIcon kind="copy" />, children: [
         { label: '复制值', icon: <ActionIcon kind="copy" />, onClick: () => copyCell(cellValue) },
-        { label: '复制整行', icon: <ActionIcon kind="copy" />, onClick: () => navigator.clipboard?.writeText(rowData.map(v => renderCell(v)).join('\t')) },
-        { label: '复制列名', icon: <ActionIcon kind="copy" />, onClick: () => navigator.clipboard?.writeText(colName) },
+        { label: '复制整行', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithFeedback(rowData.map(v => renderCell(v)).join('\t')) } },
+        { label: '复制列名', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithFeedback(colName) } },
       ] },
       { divider: 'heavy' },
       // ── 详情 ──
@@ -946,7 +951,7 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
       })
     }
     return items
-  }, [result, onSortDatabase, sortCol, copyCell, frozenN, colW, measureHeads])
+  }, [result, onSortDatabase, sortCol, copyCell, frozenN, colW, measureHeads, copyWithFeedback])
 
   const buildRowCtxMenu = useCallback((row: number, x: number, y: number): ContextMenuItem[] => {
     if (!result || !result.columns) return []
@@ -954,8 +959,8 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
     const rowObj: Record<string, any> = {}
     result.columns.forEach((c, i) => { rowObj[c] = rowData[i] })
     const items: ContextMenuItem[] = [
-      { label: '复制整行 (TAB)', icon: <ActionIcon kind="copy" />, onClick: () => navigator.clipboard?.writeText(rowData.map(v => renderCell(v)).join('\t')) },
-      { label: '复制整行 (JSON)', icon: <ActionIcon kind="copy" />, onClick: () => navigator.clipboard?.writeText(JSON.stringify(rowObj, null, 2)) },
+      { label: '复制整行 (TAB)', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithFeedback(rowData.map(v => renderCell(v)).join('\t')) } },
+      { label: '复制整行 (JSON)', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithFeedback(JSON.stringify(rowObj, null, 2)) } },
       { divider: true },
     ]
     items.push({ label: '导出当前页 (CSV)', icon: <ActionIcon kind="upload" />, disabled: !connId || !exportEffective, onClick: () => { if (backend?.onExport && exportEffective) backend.onExport(exportEffective, 'csv').catch(() => {}) } })
@@ -966,13 +971,13 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
         onClick: () => {
           const cols = result.columns.filter(c => !pkCols.includes(c))
           const vals = cols.map(c => escVal(rowData[result.columns.indexOf(c)]))
-          navigator.clipboard?.writeText(`INSERT INTO ${tableFromSql} (${cols.join(', ')}) VALUES (${vals.join(', ')})`)
+          void copyWithFeedback(`INSERT INTO ${tableFromSql} (${cols.join(', ')}) VALUES (${vals.join(', ')})`)
         },
         title: '生成排除主键的 INSERT 语句到剪贴板',
       })
     }
     return items
-  }, [result, connId, exportEffective, tableFromSql, pkCols])
+  }, [result, connId, exportEffective, tableFromSql, pkCols, copyWithFeedback])
 
   const [exporting, setExporting] = useState<ExportFormat | null>(null)
   const [exportErr, setExportErr] = useState('')
@@ -1314,8 +1319,8 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
                     <span className="dim">值</span>
                     {!detailEdit && (
                       <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-                        <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { navigator.clipboard?.writeText(info.value === null ? '' : renderCell(info.value)); setCopied('已复制'); setTimeout(() => setCopied(''), 1200) }}>复制值</button>
-                        <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { navigator.clipboard?.writeText(info.column); setCopied('已复制'); setTimeout(() => setCopied(''), 1200) }}>复制列名</button>
+                        <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { void copyWithFeedback(info.value === null ? '' : renderCell(info.value)) }}>复制值</button>
+                        <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { void copyWithFeedback(info.column) }}>复制列名</button>
                         {/* P1-13: 大值取回的出口。网格里的值可能是 [BLOB preview: N/M] 这种被截断的预览,
                             这里按主键重查并把整值分片读回来(或直接下载成文件)。 */}
                         {backend?.readCell && cellRefFor(detail.r, detail.c) && (
@@ -1373,7 +1378,7 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
                             </button>
                           )}
                           <button className="btn-glass-soft btn-glass-soft-sm"
-                            onClick={() => { navigator.clipboard?.writeText(fullVal.text); setCopied('已复制完整值'); setTimeout(() => setCopied(''), 1200) }}>复制</button>
+                            onClick={() => { void copyWithFeedback(fullVal.text, '已复制完整值') }}>复制</button>
                           <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => setFullVal(null)}>收起</button>
                         </span>
                       </div>
@@ -1404,9 +1409,9 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
             title={<>行详情 · 第 {rowDetail + 1} 行 <span className="dim">{fields.length} 列</span></>}
             onClose={() => setRowDetail(null)}
             head={<>
-                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { navigator.clipboard?.writeText(json); setCopied('已复制 JSON'); setTimeout(() => setCopied(''), 1200) }}>复制 JSON</button>
-                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { navigator.clipboard?.writeText(tsv); setCopied('已复制 TSV'); setTimeout(() => setCopied(''), 1200) }}>复制 TSV</button>
-                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { const NL = String.fromCharCode(10); const md = '| ' + fields.map(f => f.column).join(' | ') + ' |' + NL + '| ' + fields.map(() => '---').join(' | ') + ' |' + NL + fields.map(f => '| ' + (f.value === null ? 'NULL' : String(f.value)) + ' |').join(NL); navigator.clipboard?.writeText(md); setCopied('已复制 Markdown'); setTimeout(() => setCopied(''), 1200) }}>复制 Markdown</button>
+                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { void copyWithFeedback(json, '已复制 JSON') }}>复制 JSON</button>
+                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { void copyWithFeedback(tsv, '已复制 TSV') }}>复制 TSV</button>
+                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { const NL = String.fromCharCode(10); const md = '| ' + fields.map(f => f.column).join(' | ') + ' |' + NL + '| ' + fields.map(() => '---').join(' | ') + ' |' + NL + fields.map(f => '| ' + (f.value === null ? 'NULL' : String(f.value)) + ' |').join(NL); void copyWithFeedback(md, '已复制 Markdown') }}>复制 Markdown</button>
                 </>}>
                 <input className="input input-sm" style={{ marginBottom: 6 }} placeholder="过滤列名 / 值..." value={fieldFilter} onChange={e => setFieldFilter(e.target.value)} />
                 <div className="db-detail-fields">
@@ -1458,8 +1463,8 @@ export default function DataGrid({ result, onEdit, connId, sql, exportSql, colum
             title={<>列详情 · {meta.column}</>}
             onClose={() => setColDetail(null)}
             head={<>
-                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { navigator.clipboard?.writeText(json); setCopied('已复制 JSON'); setTimeout(() => setCopied(''), 1200) }}>复制 JSON</button>
-                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { navigator.clipboard?.writeText(tsv); setCopied('已复制 全列值'); setTimeout(() => setCopied(''), 1200) }}>复制全列值</button>
+                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { void copyWithFeedback(json, '已复制 JSON') }}>复制 JSON</button>
+                <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { void copyWithFeedback(tsv, '已复制 全列值') }}>复制全列值</button>
                 </>}>
                 <div className="db-cell-meta">
                   <div><span className="dim">类型</span>{meta.type || '-'}</div>

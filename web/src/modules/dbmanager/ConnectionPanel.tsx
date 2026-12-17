@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useToast } from '../../components/Toast'
 import { CategoryIcon, EngineIcon, ActionIcon } from './DbIcons'
+import { copyText } from '../../lib/clipboard'
 import {
   type ConnectionInfo,
   type ConnectionConfig,
@@ -666,7 +667,7 @@ export default function ConnectionPanel({
                     className="btn-glass-soft btn-glass-soft-sm"
                     style={{ padding: '0 0.3rem', fontSize: '0.625rem', flexShrink: 0 }}
                     title="复制错误内容"
-                    onClick={() => navigator.clipboard?.writeText(testMsg.text).catch(() => {})}
+                    onClick={() => { void copyText(testMsg.text).then(ok => { if (!ok) toast.error('复制失败：浏览器未允许访问剪贴板') }) }}
                   >复制</button>
                 )}
               </span>

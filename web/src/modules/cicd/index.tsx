@@ -13,6 +13,7 @@ import { OptSelect } from '../../components/common/OptSelect'
 import { HostSelect } from './common'
 import TrafficTab from './TrafficTab'
 import { cn } from '@/lib/utils'
+import { copyText } from '../../lib/clipboard'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Modal } from '../../components/common/Modal'
@@ -1427,10 +1428,9 @@ function WebhookDialog({ pipeline, onClose }: { pipeline: Pipeline; onClose: () 
   const url = `${location.origin}${API.webhook(pipeline.id)}`
   const badgeUrl = `${location.origin}${API.badge(pipeline.id)}`
   const copy = async (text: string, tag: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
+    if (await copyText(text)) {
       setCopied(tag); setTimeout(() => setCopied(''), 1500)
-    } catch { /* 剪贴板不可用时忽略 */ }
+    }
   }
   const curl = `curl -X POST '${url}' -H 'X-Opscore-Token: ${pipeline.trigger.secret}'`
   return (
@@ -1794,7 +1794,7 @@ function RunDetail({ runId, initialStep, onStepSelect, onClose, onChanged, onRer
                       title="切换到该流水线的其他运行 / 复制链接">{run.id}</button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="max-h-72">
-                    <DropdownMenuItem onSelect={() => { navigator.clipboard?.writeText(location.href).then(() => toast.success('已复制本页链接')).catch(() => {}) }}>
+                    <DropdownMenuItem onSelect={() => { void copyText(location.href).then(ok => { if (ok) toast.success('已复制本页链接'); else toast.error('复制失败：浏览器未允许访问剪贴板') }) }}>
                       <Link2 />复制本页链接
                     </DropdownMenuItem>
                     {recentRuns.filter(x => x.id !== runId).slice(0, 10).map(x => (
@@ -1936,7 +1936,7 @@ function RunDetail({ runId, initialStep, onStepSelect, onClose, onChanged, onRer
               <span className="w-8 shrink-0 text-right text-[10px] leading-5 text-muted-foreground/50 tabular-nums select-none opacity-0 group-hover:opacity-100 transition-opacity">{i + 1}</span>
               <span className="log-msg flex-1 min-w-0">{l || ' '}</span>
               <button title="复制此行" className="shrink-0 text-muted-foreground/50 hover:text-accent opacity-0 group-hover:opacity-100 transition-opacity"
-                onClick={() => navigator.clipboard?.writeText(l).then(() => toast.success(`已复制第 ${i + 1} 行`)).catch(() => {})}>
+                onClick={() => { void copyText(l).then(ok => { if (ok) toast.success(`已复制第 ${i + 1} 行`); else toast.error('复制失败：浏览器未允许访问剪贴板') }) }}>
                 <Copy className="size-3" />
               </button>
             </div>

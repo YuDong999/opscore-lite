@@ -9,6 +9,7 @@ import { useHost } from '../../components/HostContext'
 import { getJSON, postJSON } from '../../api/client'
 import { fmtBytes } from '../../lib/format'
 import EChart from '../../charts/EChart'
+import { copyText } from '../../lib/clipboard'
 
 // 侧栏图标 — 正式图标库混搭, 均为各库官方 path (16px 与 K8s 侧栏一致)
 type Section = 'monitor' | 'containers' | 'images' | 'registries' | 'build' | 'compose' | 'swarm' | 'volumes' | 'networks'
@@ -1536,14 +1537,11 @@ function BuildPanel({ onMsg }: { onMsg?: (m: string) => void }) {
 
   const copy = async () => {
     if (!generated) return
-    try {
-      await navigator.clipboard.writeText(generated)
+    if (await copyText(generated)) {
       setCopied(true)
       onMsg?.('✓ 已复制到剪贴板')
       setTimeout(() => setCopied(false), 1500)
-    } catch {
-      onMsg?.('✗ 复制失败')
-    }
+    } else onMsg?.('✗ 复制失败')
   }
 
   const build = (dockerfile: string) => {
@@ -1774,10 +1772,9 @@ function ComposePanel({ onMsg }: { onMsg?: (m: string) => void }) {
   const copy = async () => {
     const text = mode === 'form' ? generated : rawYaml
     if (!text.trim()) return
-    try {
-      await navigator.clipboard.writeText(text)
+    if (await copyText(text)) {
       setCopied(true); onMsg?.('✓ 已复制到剪贴板'); setTimeout(() => setCopied(false), 1500)
-    } catch { onMsg?.('✗ 复制失败') }
+    } else onMsg?.('✗ 复制失败')
   }
 
   const act = (action: 'up' | 'down' | 'restart' | 'ps') => {

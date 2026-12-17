@@ -1,5 +1,7 @@
 // 落库前的 SQL 预览内容块(L2 公共层): 弹窗编辑保存、置 NULL、删除行、结构变更共用同一个"将要执行什么"的呈现。
 // 后端(confirm=false)已生成好方言化的语句, 这里只负责"看得清、选得中、复制得走、撑不爆"。
+import { useToast } from '../Toast'
+import { copyText } from '../../lib/clipboard'
 
 // 有界预览(dbx DangerConfirmDialog 同款语义): 预览是给人看的, 不是给人下载的 ——
 // 一条几十万字符的 DELETE(或几百条 ALTER)直接灌进 DOM, 确认弹窗会卡到点不动。头尾各留一半,
@@ -49,13 +51,18 @@ export function boundedSqlPreview(text: string): BoundedPreview {
 }
 
 export function SqlPreviewBody({ sqls, caption = '主键定位' }: { sqls: string[]; caption?: string }) {
-  const copy = () => { navigator.clipboard?.writeText(sqls.join(';\n')) }
+  const toast = useToast()
+  const copy = async () => {
+    const ok = await copyText(sqls.join(';\n'))
+    if (ok) toast.success('已复制 SQL')
+    else toast.error('复制失败：浏览器未允许访问剪贴板')
+  }
   const preview = boundedSqlPreview(sqls.join(';\n'))
   return (
     <div className="db-sql-preview">
       <div className="db-sql-preview-head">
         <span className="dim">{sqls.length} 条语句 · {caption}</span>
-        <button className="btn-glass-soft btn-glass-soft-sm" onClick={copy}>复制</button>
+        <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => { void copy() }}>复制</button>
       </div>
       {preview.truncated ? (
         <>

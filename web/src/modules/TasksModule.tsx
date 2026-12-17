@@ -7,6 +7,7 @@ import Card from '../components/Card'
 import { useHost } from '../components/HostContext'
 import HostSelector from '../components/HostSelector'
 import { useToast } from '../components/Toast'
+import { copyText } from '../lib/clipboard'
 
 // ── LVM 类型 ──
 interface PV { name: string; size: string; free: string; vg: string }
@@ -422,18 +423,8 @@ function DisksSection({ onSwitchToLvm }: { onSwitchToLvm?: (device: string) => v
   }
 
   const copyPath = async (devName: string, devPath: string) => {
-    try {
-      await navigator.clipboard.writeText(devPath)
-    } catch {
-      const ta = document.createElement('textarea')
-      ta.value = devPath
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-    }
+    const ok = await copyText(devPath)
+    if (!ok) { toast.error('复制失败：浏览器未允许访问剪贴板'); return }
     setCopied(devName)
     setTimeout(() => setCopied(''), 2000)
   }

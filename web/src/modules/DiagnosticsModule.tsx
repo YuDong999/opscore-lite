@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react'
 import { getJSON, postJSON } from '../api/client'
 import Card from '../components/Card'
+import { useToast } from '../components/Toast'
+import { copyText } from '../lib/clipboard'
 
 type Permission = 'root' | 'user'
 
@@ -66,6 +68,7 @@ export default function DiagnosticsModule() {
 // ── 网络诊断子组件: ping / traceroute / mtr / 端口 / DNS / HTTP / 路由 / ARP ──
 
 function NetworkSection() {
+  const toast = useToast()
   const [tool, setTool] = useState('ping')
   const [target, setTarget] = useState('')
   const [port, setPort] = useState(80)
@@ -95,7 +98,11 @@ function NetworkSection() {
     setLoading(false)
   }
 
-  const copyResult = (text: string) => navigator.clipboard?.writeText(text)
+  const copyResult = async (text: string) => {
+    const ok = await copyText(text)
+    if (ok) toast.success('已复制诊断结果')
+    else toast.error('复制失败：浏览器未允许访问剪贴板')
+  }
 
   return (
     <Card title="网络诊断" subtitle="多工具诊断">
@@ -133,7 +140,7 @@ function NetworkSection() {
 
       {result && (
         <div className="code-block" style={{ whiteSpace: 'pre-wrap', fontFamily: 'ui-monospace,monospace', fontSize:'0.7812rem', position:'relative' }}>
-          <button className="btn-glass-soft btn-glass-soft-sm" style={{position:'absolute',top:'0.25rem',right:'0.25rem',fontSize:'0.6875rem',padding:'0.125rem 0.5rem'}} onClick={() => copyResult(result.output || result.error || '')}>复制</button>
+          <button className="btn-glass-soft btn-glass-soft-sm" style={{position:'absolute',top:'0.25rem',right:'0.25rem',fontSize:'0.6875rem',padding:'0.125rem 0.5rem'}} onClick={() => { void copyResult(result.output || result.error || '') }}>复制</button>
           {result.error && <div className="banner banner-err">{result.error}</div>}
           {result.output}
         </div>

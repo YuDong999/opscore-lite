@@ -10,6 +10,7 @@ import { EngineIcon, NodeIcon, ActionIcon } from './DbIcons'
 import ContextMenu, { type ContextMenuItem } from '../../components/common/ContextMenu'
 import { useConfirm } from '../../lib/hooks/useConfirm'
 import { SqlPreviewBody } from '../../components/common/SqlPreview'
+import { copyText } from '../../lib/clipboard'
 
 // 系统库/系统对象判定: 灰色置底便于识别
 function isSysDbName(name: string): boolean {
@@ -301,9 +302,10 @@ export default function ConnectionTree({
     if (!node.conn || !node.db || !node.table) return
     const kind = OBJ_LEVEL_TO_KIND[node.level]
     if (!kind) return
+    // 必须在用户点击的同步调用栈里开窗，否则 await 之后 window.open 会被弹窗拦截。
+    const win = window.open('', '_blank')
     try {
       const ddl = await getObjectDefinition(node.conn.id, node.db, node.table, kind)
-      const win = window.open('', '_blank')
       if (win) {
         win.document.write(
           `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(node.table)} — DDL</title>` +
@@ -313,12 +315,18 @@ export default function ConnectionTree({
         win.document.close()
         notify(true, '已在新窗口打开 DDL')
       } else {
-        await navigator.clipboard?.writeText(ddl)
-        notify(true, '已复制 DDL 到剪贴板')
+        const ok = await copyText(ddl)
+        notify(ok, ok ? '已复制 DDL 到剪贴板' : '复制 DDL 失败：浏览器未允许访问剪贴板')
       }
     } catch (e: any) {
+      win?.close()
       notify(false, '获取 DDL 失败: ' + (e?.message || e))
     }
+  }
+
+  const copyWithNotify = async (text: string, okMsg: string) => {
+    const ok = await copyText(text)
+    notify(ok, ok ? okMsg : '复制失败：浏览器未允许访问剪贴板')
   }
 
   const onNodeClick = (node: TreeNode) => {
@@ -413,8 +421,8 @@ export default function ConnectionTree({
         { divider: 'heavy' },
         { label: '新建查询', icon: <ActionIcon kind="query" />, onClick: () => onNewQuery(node.conn!, node.db!) },
         { divider: 'light' },
-        { label: `复制${kindLabel}名`, icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(node.table!); notify(true, `已复制 ${node.table}`) } },
-        { label: '复制对象路径', icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(`${node.db}.${node.table}`); notify(true, `已复制 ${node.db}.${node.table}`) } },
+        { label: `复制${kindLabel}名`, icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(node.table!, `已复制 ${node.table}`) } },
+        { label: '复制对象路径', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(`${node.db}.${node.table}`, `已复制 ${node.db}.${node.table}`) } },
       ]
     }
     if (node.level === 'schema' && node.conn && node.db && node.schema) {
@@ -424,7 +432,7 @@ export default function ConnectionTree({
         { divider: 'heavy' },
         ...(onSyncSchema ? [{ label: '跨库同步此模式', icon: <ActionIcon kind="transfer" />, onClick: () => onSyncSchema(node.conn!, node.db!, node.schema!) }] : []),
         { divider: 'heavy' },
-        { label: '复制模式名', icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(node.schema!); notify(true, `已复制 ${node.schema}`) } },
+        { label: '复制模式名', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(node.schema!, `已复制 ${node.schema}`) } },
       ]
     }
     if (node.level === 'db' && node.conn && node.db) {
@@ -437,7 +445,7 @@ export default function ConnectionTree({
           { label: '新建查询', icon: <ActionIcon kind="query" />, onClick: () => onNewQuery(node.conn!, node.db!) },
           { label: '刷新列表', icon: <ActionIcon kind="refresh" />, onClick: () => { loadTables(node.conn!.id, node.db!) } },
           { divider: 'heavy' },
-          { label: '复制库名', icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(node.db!); notify(true, `已复制 ${node.db}`) } },
+          { label: '复制库名', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(node.db!, `已复制 ${node.db}`) } },
         ]
       }
       const sys = isSystemDb(node.db)
@@ -453,7 +461,7 @@ export default function ConnectionTree({
         ...(onOpenEr ? [{ label: '关系图 (ER)', icon: <ActionIcon kind="chart" />, onClick: () => onOpenEr(node.conn!, node.db!) }] : []),
         ...(onOpenOverview ? [{ label: '表概览', icon: <ActionIcon kind="chart" />, onClick: () => onOpenOverview(node.conn!, node.db!) }] : []),
         { divider: 'heavy' },
-        { label: '复制库名', icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(node.db!); notify(true, `已复制 ${node.db}`) } },
+        { label: '复制库名', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(node.db!, `已复制 ${node.db}`) } },
         { divider: 'light' },
         { label: sys ? '系统库 (不可删除)' : '删除数据库', icon: <ActionIcon kind="delete" />, danger: true, disabled: sys, onClick: () => {} },
       ]
@@ -466,7 +474,7 @@ export default function ConnectionTree({
           ...(onOpenMq ? [{ label: '查看消息', icon: <ActionIcon kind="chart" />, onClick: () => onOpenMq(node.conn!, node.table!) }] : []),
           { label: '新建查询 (FROM)', icon: <ActionIcon kind="query" />, onClick: () => onNewQueryWithSQL(node.conn!, node.db!, `SELECT * FROM ${node.table} LIMIT 100`) },
           { divider: 'heavy' },
-          { label: '复制名称', icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(node.table!); notify(true, `已复制 ${node.table}`) } },
+          { label: '复制名称', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(node.table!, `已复制 ${node.table}`) } },
         ]
       }
       const pinned = isPinned(node.conn.id, node.db, node.table)
@@ -519,13 +527,13 @@ export default function ConnectionTree({
       ]
       // ── 复制与导出 ──
       const copyItems: ContextMenuItem[] = [
-        { label: '复制表名', icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(node.table!); notify(true, `已复制 ${node.table}`) } },
-        { label: '复制表路径', icon: <ActionIcon kind="copy" />, onClick: () => { navigator.clipboard?.writeText(`${node.db}.${node.table}`); notify(true, `已复制 ${node.db}.${node.table}`) } },
+        { label: '复制表名', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(node.table!, `已复制 ${node.table}`) } },
+        { label: '复制表路径', icon: <ActionIcon kind="copy" />, onClick: () => { void copyWithNotify(`${node.db}.${node.table}`, `已复制 ${node.db}.${node.table}`) } },
         { label: '复制建表 DDL', icon: <ActionIcon kind="copy" />, onClick: async () => {
             try {
               const ddl = await fetchTableDDL(node.conn!.id, node.db!, node.table!)
-              await navigator.clipboard?.writeText(ddl)
-              notify(true, `已复制 ${node.table} 建表 DDL`)
+              const ok = await copyText(ddl)
+              notify(ok, ok ? `已复制 ${node.table} 建表 DDL` : '复制 DDL 失败：浏览器未允许访问剪贴板')
             } catch (e: any) { notify(false, '复制 DDL 失败: ' + e.message) }
           } },
       ]
@@ -533,8 +541,8 @@ export default function ConnectionTree({
         copyItems.push({ label: '复制全表 INSERT', icon: <ActionIcon kind="copy" />, onClick: async () => {
             try {
               const r = await fetchTableInserts(node.conn!.id, node.db!, node.table!, 500)
-              await navigator.clipboard?.writeText(r.text)
-              notify(true, `已复制 ${node.table} 全表 INSERT (${r.rows} 行${r.truncated ? ', 截断至 500' : ''})`)
+              const ok = await copyText(r.text)
+              notify(ok, ok ? `已复制 ${node.table} 全表 INSERT (${r.rows} 行${r.truncated ? ', 截断至 500' : ''})` : '复制 INSERT 失败：浏览器未允许访问剪贴板')
             } catch (e: any) { notify(false, '复制 INSERT 失败: ' + e.message) }
           } })
         copyItems.push({ divider: 'light' })
