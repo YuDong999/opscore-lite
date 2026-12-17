@@ -4038,3 +4038,7 @@ body {
 .sidebar.collapsed .nav-item { justify-content: center; padding: 0.5rem; }
 .sidebar.collapsed .sidebar-bottom { flex-direction: column; gap: 0.35rem; width: 100%; }
 .sidebar.collapsed .sidebar-collapse-btn { width: 100%; }
+
+/* ── 资源拓扑: 标签 chip ── */
+.k8s-topo-chip { border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: 10px; line-height: 16px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); cursor: pointer; white-space: nowrap; }
+.k8s-topo-chip:hover { border-color: var(--accent); color: var(--accent); }

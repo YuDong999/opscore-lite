@@ -26,6 +26,8 @@ type TopoNode struct {
 	NS     string `json:"namespace,omitempty"`
 	Status string `json:"status,omitempty"` // 如 Running / 2/2 / Ready
 	Sub    string `json:"sub,omitempty"`    // 次要文字: 镜像/容量/角色/selector 等
+	Labels   map[string]string `json:"labels,omitempty"`   // 对象 metadata.labels，前端用于内联展示与标签检索
+	Selector map[string]string `json:"selector,omitempty"` // Service.spec.selector / 工作负载 spec.selector.matchLabels
 }
 
 // TopoEdge 拓扑图边。
@@ -96,6 +98,9 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 	nodeList, _ := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	hpas, _ := cs.AutoscalingV2().HorizontalPodAutoscalers(ns).List(ctx, metav1.ListOptions{})
 	nps, _ := cs.NetworkingV1().NetworkPolicies(ns).List(ctx, metav1.ListOptions{})
+	cms, _ := cs.CoreV1().ConfigMaps(ns).List(ctx, metav1.ListOptions{})
+	secs, _ := cs.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{})
+	sas, _ := cs.CoreV1().ServiceAccounts(ns).List(ctx, metav1.ListOptions{})
 
 	// ── 2) 节点 ──────────────────────────────────────────────────
 	for i := range deploys.Items {
@@ -106,7 +111,7 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			want = *d.Spec.Replicas
 		}
 		addNode(TopoNode{ID: topoID("deployment", d.Namespace, d.Name), Kind: "deployment", Name: d.Name, NS: d.Namespace,
-			Status: fmt.Sprintf("%d/%d", ready, want), Sub: "Deployment"})
+			Status: fmt.Sprintf("%d/%d", ready, want), Sub: "Deployment", Labels: d.Labels, Selector: selectorMap(d.Spec.Selector)})
 	}
 	for i := range rsList.Items {
 		r := &rsList.Items[i]
@@ -116,7 +121,7 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			want = *r.Spec.Replicas
 		}
 		addNode(TopoNode{ID: topoID("replicaset", r.Namespace, r.Name), Kind: "replicaset", Name: r.Name, NS: r.Namespace,
-			Status: fmt.Sprintf("%d/%d", ready, want), Sub: "ReplicaSet"})
+			Status: fmt.Sprintf("%d/%d", ready, want), Sub: "ReplicaSet", Labels: r.Labels, Selector: selectorMap(r.Spec.Selector)})
 	}
 	for i := range stsList.Items {
 		s := &stsList.Items[i]
@@ -125,22 +130,22 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			want = *s.Spec.Replicas
 		}
 		addNode(TopoNode{ID: topoID("statefulset", s.Namespace, s.Name), Kind: "statefulset", Name: s.Name, NS: s.Namespace,
-			Status: fmt.Sprintf("%d/%d", s.Status.ReadyReplicas, want), Sub: "StatefulSet"})
+			Status: fmt.Sprintf("%d/%d", s.Status.ReadyReplicas, want), Sub: "StatefulSet", Labels: s.Labels, Selector: selectorMap(s.Spec.Selector)})
 	}
 	for i := range dsList.Items {
 		d := &dsList.Items[i]
 		addNode(TopoNode{ID: topoID("daemonset", d.Namespace, d.Name), Kind: "daemonset", Name: d.Name, NS: d.Namespace,
-			Status: fmt.Sprintf("%d/%d", d.Status.NumberReady, d.Status.DesiredNumberScheduled), Sub: "DaemonSet"})
+			Status: fmt.Sprintf("%d/%d", d.Status.NumberReady, d.Status.DesiredNumberScheduled), Sub: "DaemonSet", Labels: d.Labels, Selector: selectorMap(d.Spec.Selector)})
 	}
 	for i := range jobs.Items {
 		j := &jobs.Items[i]
 		addNode(TopoNode{ID: topoID("job", j.Namespace, j.Name), Kind: "job", Name: j.Name, NS: j.Namespace,
-			Status: fmt.Sprintf("%d/%d", j.Status.Succeeded, j.Status.Active), Sub: "Job"})
+			Status: fmt.Sprintf("%d/%d", j.Status.Succeeded, j.Status.Active), Sub: "Job", Labels: j.Labels, Selector: selectorMap(j.Spec.Selector)})
 	}
 	for i := range cronjobs.Items {
 		c := &cronjobs.Items[i]
 		addNode(TopoNode{ID: topoID("cronjob", c.Namespace, c.Name), Kind: "cronjob", Name: c.Name, NS: c.Namespace,
-			Status: c.Spec.Schedule, Sub: "CronJob"})
+			Status: c.Spec.Schedule, Sub: "CronJob", Labels: c.Labels})
 	}
 	for i := range pods.Items {
 		p := &pods.Items[i]
@@ -155,17 +160,17 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			sub = p.Spec.Containers[0].Image
 		}
 		addNode(TopoNode{ID: topoID("pod", p.Namespace, p.Name), Kind: "pod", Name: p.Name, NS: p.Namespace,
-			Status: fmt.Sprintf("%s %d/%d", p.Status.Phase, ready, len(p.Spec.Containers)), Sub: sub})
+			Status: fmt.Sprintf("%s %d/%d", p.Status.Phase, ready, len(p.Spec.Containers)), Sub: sub, Labels: p.Labels})
 	}
 	for i := range svcs.Items {
 		s := &svcs.Items[i]
 		if s.Spec.Type == corev1.ServiceTypeExternalName {
 			addNode(TopoNode{ID: topoID("service", s.Namespace, s.Name), Kind: "service", Name: s.Name, NS: s.Namespace,
-				Status: "ExternalName", Sub: s.Spec.ExternalName})
+				Status: "ExternalName", Sub: s.Spec.ExternalName, Labels: s.Labels, Selector: s.Spec.Selector})
 			continue
 		}
 		addNode(TopoNode{ID: topoID("service", s.Namespace, s.Name), Kind: "service", Name: s.Name, NS: s.Namespace,
-			Status: string(s.Spec.Type), Sub: s.Spec.ClusterIP})
+			Status: string(s.Spec.Type), Sub: s.Spec.ClusterIP, Labels: s.Labels, Selector: s.Spec.Selector})
 	}
 	for i := range ings.Items {
 		ing := &ings.Items[i]
@@ -179,7 +184,7 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 		if sub == "" {
 			sub = ingressClassOf(ing)
 		}
-		addNode(TopoNode{ID: topoID("ingress", ing.Namespace, ing.Name), Kind: "ingress", Name: ing.Name, NS: ing.Namespace, Sub: sub})
+		addNode(TopoNode{ID: topoID("ingress", ing.Namespace, ing.Name), Kind: "ingress", Name: ing.Name, NS: ing.Namespace, Sub: sub, Labels: ing.Labels})
 	}
 	for i := range pvcs.Items {
 		c := &pvcs.Items[i]
@@ -188,7 +193,7 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			cap = q.String()
 		}
 		addNode(TopoNode{ID: topoID("pvc", c.Namespace, c.Name), Kind: "pvc", Name: c.Name, NS: c.Namespace,
-			Status: string(c.Status.Phase), Sub: cap})
+			Status: string(c.Status.Phase), Sub: cap, Labels: c.Labels})
 	}
 	for i := range pvs.Items {
 		v := &pvs.Items[i]
@@ -197,7 +202,7 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			cap = q.String()
 		}
 		addNode(TopoNode{ID: topoID("pv", "", v.Name), Kind: "pv", Name: v.Name,
-			Status: string(v.Status.Phase), Sub: cap})
+			Status: string(v.Status.Phase), Sub: cap, Labels: v.Labels})
 	}
 	for i := range scs.Items {
 		s := &scs.Items[i]
@@ -230,7 +235,22 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 	for i := range nps.Items {
 		np := &nps.Items[i]
 		addNode(TopoNode{ID: topoID("netpol", np.Namespace, np.Name), Kind: "netpol", Name: np.Name, NS: np.Namespace,
-			Sub: fmt.Sprintf("ingress %d / egress %d", len(np.Spec.Ingress), len(np.Spec.Egress))})
+			Sub: fmt.Sprintf("ingress %d / egress %d", len(np.Spec.Ingress), len(np.Spec.Egress)), Labels: np.Labels, Selector: np.Spec.PodSelector.MatchLabels})
+	}
+	for i := range cms.Items {
+		c := &cms.Items[i]
+		addNode(TopoNode{ID: topoID("configmap", c.Namespace, c.Name), Kind: "configmap", Name: c.Name, NS: c.Namespace,
+			Status: fmt.Sprintf("%d keys", len(c.Data)+len(c.BinaryData)), Sub: "ConfigMap", Labels: c.Labels})
+	}
+	for i := range secs.Items {
+		s := &secs.Items[i]
+		addNode(TopoNode{ID: topoID("secret", s.Namespace, s.Name), Kind: "secret", Name: s.Name, NS: s.Namespace,
+			Status: string(s.Type), Sub: fmt.Sprintf("%d keys", len(s.Data)), Labels: s.Labels})
+	}
+	for i := range sas.Items {
+		sa := &sas.Items[i]
+		addNode(TopoNode{ID: topoID("serviceaccount", sa.Namespace, sa.Name), Kind: "serviceaccount", Name: sa.Name, NS: sa.Namespace,
+			Sub: "ServiceAccount", Labels: sa.Labels})
 	}
 
 	// ── 3) 边 ────────────────────────────────────────────────────
@@ -332,11 +352,85 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 		if c.Spec.VolumeName != "" {
 			addEdge(TopoEdge{Source: topoID("pvc", c.Namespace, c.Name), Target: topoID("pv", "", c.Spec.VolumeName), Kind: "bind"})
 		}
+		// PVC 也可以直接指定 StorageClass(无 PV 的延迟绑定场景)
+		if c.Spec.StorageClassName != nil && *c.Spec.StorageClassName != "" {
+			addEdge(TopoEdge{Source: topoID("pvc", c.Namespace, c.Name), Target: topoID("storageclass", "", *c.Spec.StorageClassName), Kind: "bind"})
+		}
 	}
 	for i := range pvs.Items {
 		v := &pvs.Items[i]
 		if v.Spec.StorageClassName != "" {
 			addEdge(TopoEdge{Source: topoID("pv", "", v.Name), Target: topoID("storageclass", "", v.Spec.StorageClassName), Kind: "bind"})
+		}
+	}
+	// 3.4b StatefulSet volumeClaimTemplates → PVC (<vct>-<sts>-<ordinal>)
+	for i := range stsList.Items {
+		s := &stsList.Items[i]
+		for _, vct := range s.Spec.VolumeClaimTemplates {
+			prefix := vct.Name + "-" + s.Name + "-"
+			for j := range pvcs.Items {
+				c := &pvcs.Items[j]
+				if c.Namespace == s.Namespace && strings.HasPrefix(c.Name, prefix) {
+					addEdge(TopoEdge{Source: topoID("statefulset", s.Namespace, s.Name), Target: topoID("pvc", c.Namespace, c.Name), Kind: "mount"})
+				}
+			}
+		}
+	}
+	// 3.4c Pod → ConfigMap / Secret / ServiceAccount (volumes / projected / envFrom / env / imagePullSecrets / serviceAccountName)
+	addConfigRef := func(p *corev1.Pod, kind, name string) {
+		if name == "" {
+			return
+		}
+		addEdge(TopoEdge{Source: topoID("pod", p.Namespace, p.Name), Target: topoID(kind, p.Namespace, name), Kind: "config"})
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		for _, v := range p.Spec.Volumes {
+			if v.ConfigMap != nil {
+				addConfigRef(p, "configmap", v.ConfigMap.Name)
+			}
+			if v.Secret != nil {
+				addConfigRef(p, "secret", v.Secret.SecretName)
+			}
+			if v.Projected != nil {
+				for _, src := range v.Projected.Sources {
+					if src.ConfigMap != nil {
+						addConfigRef(p, "configmap", src.ConfigMap.Name)
+					}
+					if src.Secret != nil {
+						addConfigRef(p, "secret", src.Secret.Name)
+					}
+				}
+			}
+		}
+		containers := append([]corev1.Container{}, p.Spec.InitContainers...)
+		containers = append(containers, p.Spec.Containers...)
+		for _, c := range containers {
+			for _, ef := range c.EnvFrom {
+				if ef.ConfigMapRef != nil {
+					addConfigRef(p, "configmap", ef.ConfigMapRef.Name)
+				}
+				if ef.SecretRef != nil {
+					addConfigRef(p, "secret", ef.SecretRef.Name)
+				}
+			}
+			for _, e := range c.Env {
+				if e.ValueFrom == nil {
+					continue
+				}
+				if e.ValueFrom.ConfigMapKeyRef != nil {
+					addConfigRef(p, "configmap", e.ValueFrom.ConfigMapKeyRef.Name)
+				}
+				if e.ValueFrom.SecretKeyRef != nil {
+					addConfigRef(p, "secret", e.ValueFrom.SecretKeyRef.Name)
+				}
+			}
+		}
+		for _, ips := range p.Spec.ImagePullSecrets {
+			addConfigRef(p, "secret", ips.Name)
+		}
+		if p.Spec.ServiceAccountName != "" {
+			addConfigRef(p, "serviceaccount", p.Spec.ServiceAccountName)
 		}
 	}
 
@@ -377,6 +471,18 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 		}
 	}
 
+	// ── 4) 裁剪: 未被任何边引用的配置类节点(ConfigMap/Secret/ServiceAccount)不进图 ──
+	used := make(map[string]bool, len(edges)*2)
+	for _, e := range edges {
+		used[e.Source] = true
+		used[e.Target] = true
+	}
+	for id, n := range nodes {
+		if (n.Kind == "configmap" || n.Kind == "secret" || n.Kind == "serviceaccount") && !used[id] {
+			delete(nodes, id)
+		}
+	}
+
 	// ── 4) 输出 (排序保证稳定) ───────────────────────────────────
 	out := make([]TopoNode, 0, len(nodes))
 	for _, n := range nodes {
@@ -410,6 +516,14 @@ func selectorText(m map[string]string) string {
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ",")
+}
+
+// selectorMap 取 LabelSelector 的 matchLabels; 表达式选择器( matchExpressions )不参与。
+func selectorMap(sel *metav1.LabelSelector) map[string]string {
+	if sel == nil || len(sel.MatchLabels) == 0 {
+		return nil
+	}
+	return sel.MatchLabels
 }
 
 func derefInt32(p *int32) int32 {

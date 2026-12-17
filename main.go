@@ -702,6 +702,7 @@ func registerCoreModules(r *registry.Registry) {
 			{Path: "/api/plugins/containers/k8s/feature-flags", Handler: handlers.K8sFeatureFlagsHandler},
 			{Path: "/api/plugins/containers/k8s/crds", Handler: handlers.K8sCRDsHandler},
 			{Path: "/api/plugins/containers/k8s/topology", Handler: handlers.K8sTopologyHandler},
+			{Path: "/api/plugins/containers/k8s/label-search", Handler: handlers.K8sLabelSearchHandler},
 			{Path: "/api/plugins/containers/k8s/argo/applications", Handler: handlers.K8sArgoApplicationsHandler},
 			{Path: "/api/plugins/containers/k8s/operator/overview", Handler: handlers.K8sOperatorOverviewHandler},
 			// WS 通道

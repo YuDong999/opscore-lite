@@ -1,8 +1,10 @@
 // 资源拓扑图: 把 K8s 对象之间"谁连谁"画成**固定分层的结构图**
-//   入口(Ingress) → 服务(Service) → 工作负载(Deployment/STS/DS/Job/CronJob) → Pod → 存储(PVC→PV→SC) / 节点(Node)
+//   入口(Ingress) → 服务(Service) → 工作负载(Deployment/STS/DS/Job/CronJob) → Pod
+//   → 配置(ConfigMap/Secret/ServiceAccount) / 存储(PVC→PV→SC) / 节点(Node)
 //   策略(HPA / NetworkPolicy) 单独放最后一列
 // 每列只放一类对象、列头写层名；默认折叠掉 ReplicaSet（工作负载直接连 Pod），需要时勾选再看。
 // 节点 = 每个 K8s 对象一条；边 = 一跳直接关系（ownerReference / label selector / 字段引用）。
+// 点击节点打开详情抽屉：标签 / 上下游关系 / YAML；点击标签按 label 检索全集群资源。
 // 画布仍用 ReactFlow（同 dbmanager ER 图同一套依赖），拖放位置存 localStorage，可导出 SVG/PNG。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -13,8 +15,18 @@ import ReactFlow, {
 import 'reactflow/dist/style.css'
 import { toPng, toSvg } from 'html-to-image'
 import { getJSON } from '../../../api/client'
+import { copyText } from '../../../lib/clipboard'
 
-interface TopoNodeRaw { id: string; kind: string; name: string; namespace?: string; status?: string; sub?: string }
+interface TopoNodeRaw {
+  id: string
+  kind: string
+  name: string
+  namespace?: string
+  status?: string
+  sub?: string
+  labels?: Record<string, string>
+  selector?: Record<string, string>
+}
 interface TopoEdgeRaw { source: string; target: string; label?: string; kind?: string }
 
 const KIND_META: Record<string, { label: string; color: string }> = {
@@ -27,6 +39,9 @@ const KIND_META: Record<string, { label: string; color: string }> = {
   job: { label: 'Job', color: '#6366f1' },
   cronjob: { label: 'CronJob', color: '#6366f1' },
   pod: { label: 'Pod', color: '#06b6d4' },
+  configmap: { label: 'ConfigMap', color: '#0ea5e9' },
+  secret: { label: 'Secret', color: '#e11d48' },
+  serviceaccount: { label: 'ServiceAccount', color: '#64748b' },
   pvc: { label: 'PVC', color: '#a855f7' },
   pv: { label: 'PV', color: '#a855f7' },
   storageclass: { label: 'StorageClass', color: '#a855f7' },
@@ -39,12 +54,15 @@ const KIND_META: Record<string, { label: string; color: string }> = {
 const LAYER_OF: Record<string, number> = {
   ingress: 0, service: 1,
   deployment: 2, statefulset: 2, daemonset: 2, job: 2, cronjob: 2, replicaset: 2,
-  pod: 3, pvc: 4, pv: 5, storageclass: 6, node: 7, hpa: 8, netpol: 8,
+  pod: 3,
+  configmap: 4, secret: 4, serviceaccount: 4,
+  pvc: 5, pv: 6, storageclass: 7,
+  node: 8, hpa: 9, netpol: 9,
 }
 const LANE_TITLE: Record<number, string> = {
-  0: '入口', 1: '服务', 2: '工作负载', 3: 'Pod', 4: 'PVC', 5: 'PV', 6: 'StorageClass', 7: '节点', 8: '策略',
+  0: '入口', 1: '服务', 2: '工作负载', 3: 'Pod', 4: '配置', 5: 'PVC', 6: 'PV', 7: 'StorageClass', 8: '节点', 9: '策略',
 }
-// 边语义配色：归属=accent / 选择器=绿 / 路由=橙 / 挂载=紫 / 绑定=灰虚线 / 扩缩=橙虚线 / 策略=红虚线
+// 边语义配色：归属=accent / 选择器=绿 / 路由=橙 / 挂载=紫 / 绑定=灰虚线 / 扩缩=橙虚线 / 策略=红虚线 / 配置引用=青
 const EDGE_STYLE: Record<string, { color: string; dash?: string }> = {
   owns: { color: 'var(--accent)' },
   selector: { color: '#22c55e' },
@@ -53,15 +71,46 @@ const EDGE_STYLE: Record<string, { color: string; dash?: string }> = {
   bind: { color: '#94a3b8', dash: '5 4' },
   scale: { color: '#f97316', dash: '4 3' },
   policy: { color: '#ef4444', dash: '3 3' },
+  config: { color: '#0d9488' },
+}
+const EDGE_KIND_LABEL: Record<string, string> = {
+  owns: '归属', selector: '选择器', route: '路由', mount: '挂载', bind: '绑定', scale: '扩缩容', policy: '策略', config: '配置引用',
 }
 
 const NODE_W = 200
-const NODE_H = 54
+const NODE_H = 80
 const V_GAP = 14
 const COL_STEP = NODE_W + 90   // 列宽 + 列间距
 const LANE_HEAD_GAP = 34
 
-const posKey = (clusterID: string, ns: string) => `k8s-topo-pos2:${clusterID}:${ns}`
+// v3: 加入 配置(ConfigMap/Secret/ServiceAccount) 列后旧坐标失效，换 key 重新自动布局
+const posKey = (clusterID: string, ns: string) => `k8s-topo-pos3:${clusterID}:${ns}`
+
+// 这些 label 只是控制器记账用，不在卡片上展示
+const HIDDEN_LABEL_KEYS = new Set([
+  'pod-template-hash', 'controller-revision-hash', 'pod-template-generation', 'statefulset.kubernetes.io/pod-name',
+])
+
+function visibleLabels(labels?: Record<string, string>): [string, string][] {
+  if (!labels) return []
+  return Object.entries(labels).filter(([k]) => !HIDDEN_LABEL_KEYS.has(k))
+}
+
+// 节点 kind → 后端 /api/.../k8s/yaml 的 res 参数
+const RES_OF_KIND: Record<string, string> = {
+  deployment: 'deployments', replicaset: 'replicasets', statefulset: 'statefulsets', daemonset: 'daemonsets',
+  job: 'jobs', cronjob: 'cronjobs', pod: 'pods', service: 'services', ingress: 'ingresses',
+  pvc: 'persistentvolumeclaims', pv: 'persistentvolumes', storageclass: 'storageclasses', node: 'nodes',
+  hpa: 'horizontalpodautoscalers', netpol: 'networkpolicies', configmap: 'configmaps', secret: 'secrets',
+  serviceaccount: 'serviceaccounts',
+}
+// 标签检索命中的 Kind 名 → 拓扑节点 kind
+const HIT_KIND_TO_NODE: Record<string, string> = {
+  PersistentVolumeClaim: 'pvc', PersistentVolume: 'pv', StorageClass: 'storageclass',
+  HorizontalPodAutoscaler: 'hpa', NetworkPolicy: 'netpol',
+}
+
+interface LabelHit { kind: string; res: string; namespace?: string; name: string }
 
 // ReplicaSet 折叠：Deployment→ReplicaSet→Pod 合成 Deployment→Pod，并去掉 ReplicaSet 节点
 function collapseReplicaSets(nodes: TopoNodeRaw[], edges: TopoEdgeRaw[]): { nodes: TopoNodeRaw[]; edges: TopoEdgeRaw[] } {
@@ -143,6 +192,9 @@ function buildLayeredLayout(view: { nodes: TopoNodeRaw[]; edges: TopoEdgeRaw[] }
 
 function K8sTopoNode({ data }: { data: any }) {
   const meta = KIND_META[data.kind] || { label: data.kind, color: 'var(--accent)' }
+  const chips: [string, string][] = data.selector && Object.keys(data.selector).length
+    ? Object.entries(data.selector as Record<string, string>)
+    : visibleLabels(data.labels)
   return (
     <div style={{
       background: 'var(--surface-solid)', border: '1px solid var(--border)', borderLeft: `4px solid ${meta.color}`,
@@ -155,8 +207,23 @@ function K8sTopoNode({ data }: { data: any }) {
       </div>
       <div style={{ padding: '1px 6px 0', fontWeight: 650, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
         title={data.name}>{data.name}</div>
-      <div style={{ padding: '0 6px 3px', fontSize: 10, color: 'var(--text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+      <div style={{ padding: '0 6px 1px', fontSize: 10, color: 'var(--text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
         title={data.sub}>{data.sub || ' '}</div>
+      {chips.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0 6px 4px', overflow: 'hidden' }}>
+          {chips.slice(0, 2).map(([k, v]) => (
+            <button key={k} type="button"
+              onClick={(e) => { e.stopPropagation(); data.onLabelClick?.(k, v) }}
+              title={`点击查看带 ${k}=${v} 标签的全部资源`}
+              style={{
+                border: 'none', borderRadius: 4, padding: '0 4px', fontSize: 9.5, lineHeight: '15px',
+                background: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--text-dim)',
+                cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%',
+              }}>{k}={v}</button>
+          ))}
+          {chips.length > 2 && <span style={{ fontSize: 9.5, color: 'var(--text-dim)', flexShrink: 0 }}>+{chips.length - 2}</span>}
+        </div>
+      )}
       <Handles />
     </div>
   )
@@ -200,6 +267,142 @@ function edgeVisual(kind?: string) {
   }
 }
 
+// 节点详情抽屉：点击标签可全集群检索；关系列表可点击跳到相邻节点；底部按需拉取 YAML。
+function TopoDetail({ node, nodes, edges, clusterID, onClose, onSelect, onLabel }: {
+  node: TopoNodeRaw
+  nodes: TopoNodeRaw[]
+  edges: TopoEdgeRaw[]
+  clusterID: string
+  onClose: () => void
+  onSelect: (id: string) => void
+  onLabel: (key: string, value: string) => void
+}) {
+  const [yaml, setYaml] = useState('')
+  const [yamlBusy, setYamlBusy] = useState(true)
+  const [yamlErr, setYamlErr] = useState('')
+
+  useEffect(() => {
+    const res = RES_OF_KIND[node.kind]
+    if (!res) { setYamlBusy(false); setYamlErr('该类型暂不支持 YAML 查看'); return }
+    let alive = true
+    setYamlBusy(true); setYamlErr(''); setYaml('')
+    getJSON<{ ok: boolean; yaml?: string; error?: string }>(
+      `/api/plugins/containers/k8s/yaml?cluster=${encodeURIComponent(clusterID)}&res=${res}&ns=${encodeURIComponent(node.namespace || '')}&name=${encodeURIComponent(node.name)}`,
+    ).then((d) => {
+      if (!alive) return
+      if (d.ok && typeof d.yaml === 'string') setYaml(d.yaml)
+      else setYamlErr(d.error || 'YAML 加载失败')
+    }).catch((e: any) => { if (alive) setYamlErr(String(e?.message || e)) })
+      .finally(() => { if (alive) setYamlBusy(false) })
+    return () => { alive = false }
+  }, [node.id, clusterID])
+
+  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
+  const incoming = useMemo(() => edges.filter((e) => e.target === node.id), [edges, node.id])
+  const outgoing = useMemo(() => edges.filter((e) => e.source === node.id), [edges, node.id])
+  const meta = KIND_META[node.kind] || { label: node.kind, color: 'var(--accent)' }
+  const labels = visibleLabels(node.labels)
+  const sel = node.selector && Object.keys(node.selector).length ? Object.entries(node.selector) : []
+
+  const relRow = (e: TopoEdgeRaw, otherId: string) => {
+    const other = byId.get(otherId)
+    if (!other) return null
+    const om = KIND_META[other.kind] || { label: other.kind, color: 'var(--accent)' }
+    return (
+      <button key={otherId + '|' + (e.kind || '')} type="button" onClick={() => onSelect(otherId)}
+        style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', textAlign: 'left', border: 'none', background: 'transparent', padding: '3px 4px', fontSize: 11, color: 'var(--text)', cursor: 'pointer', borderRadius: 4 }}
+        onMouseEnter={(ev) => { ev.currentTarget.style.background = 'var(--row-hover)' }}
+        onMouseLeave={(ev) => { ev.currentTarget.style.background = 'transparent' }}>
+        <span style={{ width: 5, height: 5, borderRadius: '50%', background: om.color, flexShrink: 0 }} />
+        <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>{om.label}</span>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{other.name}</span>
+        <span style={{ marginLeft: 'auto', color: 'var(--text-dim)', fontSize: 10, flexShrink: 0 }}>{EDGE_KIND_LABEL[e.kind || ''] || e.kind}</span>
+      </button>
+    )
+  }
+
+  return (
+    <div className="k8s-topo-detail" style={{
+      position: 'absolute', top: 8, right: 8, bottom: 8, width: 350, maxWidth: 'calc(100% - 16px)',
+      display: 'flex', flexDirection: 'column', background: 'var(--surface-solid)', border: '1px solid var(--border)',
+      borderRadius: 10, boxShadow: 'var(--shadow)', zIndex: 20, overflow: 'hidden', fontSize: 12,
+    }} onClick={(e) => e.stopPropagation()}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid var(--border)' }}>
+        <span style={{ flexShrink: 0, fontSize: 10, fontWeight: 700, color: meta.color }}>{meta.label}</span>
+        <span style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={node.name}>{node.name}</span>
+        <button className="btn-glass-soft btn-glass-soft-sm" style={{ marginLeft: 'auto', flexShrink: 0 }} onClick={onClose}>✕</button>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 12px 12px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', color: 'var(--text-dim)', fontSize: 11, marginBottom: 8 }}>
+          {node.namespace && <span>命名空间 <b style={{ color: 'var(--text)' }}>{node.namespace}</b></span>}
+          {node.status && <span>状态 <b style={{ color: 'var(--text)' }}>{node.status}</b></span>}
+          {node.sub && <span>摘要 <b style={{ color: 'var(--text)' }}>{node.sub}</b></span>}
+        </div>
+
+        {sel.length > 0 && (
+          <div style={{ marginBottom: 8 }}>
+            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 4 }}>选择器</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {sel.map(([k, v]) => (
+                <button key={k} type="button" className="k8s-topo-chip" onClick={() => onLabel(k, v)} title="点击查看带该标签的全部资源">{k}={v}</button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {labels.length > 0 && (
+          <div style={{ marginBottom: 8 }}>
+            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 4 }}>标签</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {labels.map(([k, v]) => (
+                <button key={k} type="button" className="k8s-topo-chip" onClick={() => onLabel(k, v)} title="点击查看带该标签的全部资源">{k}={v}</button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {(incoming.length + outgoing.length) > 0 && (
+          <div style={{ marginBottom: 8 }}>
+            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 2 }}>
+              关系 <span style={{ fontWeight: 400 }}>{incoming.length + outgoing.length}</span>
+            </div>
+            {incoming.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10, color: 'var(--text-dim)', margin: '3px 0 1px' }}>上游 · 指向本对象</div>
+                {incoming.map((e) => relRow(e, e.source))}
+              </div>
+            )}
+            {outgoing.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10, color: 'var(--text-dim)', margin: '3px 0 1px' }}>下游 · 本对象指向</div>
+                {outgoing.map((e) => relRow(e, e.target))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 4 }}>
+            YAML
+            {yaml && (
+              <button className="btn-glass-soft btn-glass-soft-sm" style={{ marginLeft: 'auto' }} onClick={() => { void copyText(yaml) }}>复制</button>
+            )}
+          </div>
+          {yamlBusy
+            ? <div style={{ color: 'var(--text-dim)' }}>加载中…</div>
+            : yamlErr
+              ? <div className="banner banner-err" style={{ margin: 0 }}>{yamlErr}</div>
+              : <pre style={{
+                  margin: 0, padding: '6px 8px', borderRadius: 6, border: '1px solid var(--border)',
+                  background: 'var(--editor-surface)', fontSize: 10.5, lineHeight: 1.5, overflow: 'auto',
+                  maxHeight: 340, whiteSpace: 'pre', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: 'var(--text)',
+                }}>{yaml}</pre>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function TopoInner({ clusterID, namespaces }: Props) {
   const [ns, setNs] = useState('all')
   const [showRS, setShowRS] = useState(false)
@@ -209,8 +412,15 @@ function TopoInner({ clusterID, namespaces }: Props) {
   const [focusId, setFocusId] = useState('')
   const [nodes, setNodes, onNodesChange] = useNodesState([])
   const [edges, setEdges, onEdgesChange] = useEdgesState([])
+  const [labelFilter, setLabelFilter] = useState<{ key: string; value: string } | null>(null)
+  const [labelHits, setLabelHits] = useState<LabelHit[] | null>(null)
+  const [labelBusy, setLabelBusy] = useState(false)
+  const [labelErr, setLabelErr] = useState('')
   const { fitView } = useReactFlow()
   const wrapRef = useRef<HTMLDivElement>(null)
+  // 卡片标签点击 → 打开标签检索(用 ref 让节点 data 拿到稳定入口)
+  const openLabelRef = useRef<(key: string, value: string) => void>(() => {})
+  openLabelRef.current = (key: string, value: string) => { setLabelFilter({ key, value }) }
 
   const load = useCallback(() => {
     if (!clusterID) return
@@ -245,28 +455,20 @@ function TopoInner({ clusterID, namespaces }: Props) {
         id: n.id,
         position: saved?.[n.id] || pos.get(n.id) || { x: 0, y: 0 },
         type: 'k8sTopo',
-        data: { kind: n.kind, name: n.name, status: n.status || '', sub: n.sub || (n.namespace ? `ns: ${n.namespace}` : '') },
+        data: {
+          kind: n.kind, name: n.name, status: n.status || '', sub: n.sub || (n.namespace ? `ns: ${n.namespace}` : ''),
+          labels: n.labels, selector: n.selector, onLabelClick: openLabelRef.current,
+        },
       })),
       ...headers,
     ]
-    // Service 的 selector 会同时匹配多个 Pod：每个 Service→Pod 边都带同一个 selector 文本。
-    // 同一条边的多个分叉只保留一次标签，否则同一段文字会在同一列叠着渲染好几遍。
-    const seenLabels = new Set<string>()
-    const flowEdges: Edge[] = view.edges.map((e, i) => {
-      const labelKey = e.label ? `${e.kind || ''}|${e.source}|${e.label}` : ''
-      const showLabel = !!labelKey && !seenLabels.has(labelKey)
-      if (showLabel) seenLabels.add(labelKey)
-      return {
-        id: 'e' + i, source: e.source, target: e.target,
-        type: 'smoothstep',
-        label: showLabel ? e.label : undefined,
-        ...edgeVisual(e.kind),
-        labelStyle: { fontSize: 10, fill: 'var(--text-dim)' },
-        labelBgStyle: { fill: 'var(--surface-solid)', fillOpacity: 0.85 },
-      }
-    })
+    const flowEdges: Edge[] = view.edges.map((e, i) => ({
+      id: 'e' + i, source: e.source, target: e.target,
+      type: 'smoothstep',
+      ...edgeVisual(e.kind),
+    }))
     setNodes(flowNodes); setEdges(flowEdges)
-    setTimeout(() => { try { fitView({ padding: 0.06, minZoom: 0.55, maxZoom: 1.1, duration: 200 }) } catch { /* noop */ } }, 80)
+    setTimeout(() => { try { fitView({ padding: 0.06, minZoom: 0.25, maxZoom: 1.1, duration: 200 }) } catch { /* noop */ } }, 80)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view])
 
@@ -308,8 +510,30 @@ function TopoInner({ clusterID, namespaces }: Props) {
 
   const clearFocus = useCallback(() => {
     setFocusId('')
-    setTimeout(() => { try { fitView({ padding: 0.06, minZoom: 0.55, maxZoom: 1.1, duration: 200 }) } catch { /* noop */ } }, 60)
+    setTimeout(() => { try { fitView({ padding: 0.06, minZoom: 0.25, maxZoom: 1.1, duration: 200 }) } catch { /* noop */ } }, 60)
   }, [fitView])
+
+  // 标签检索：点击节点/卡片上的标签 chip 时触发
+  useEffect(() => {
+    if (!labelFilter) { setLabelHits(null); setLabelErr(''); return }
+    let alive = true
+    setLabelBusy(true); setLabelErr(''); setLabelHits(null)
+    const nsQ = ns === 'all' ? '' : `&ns=${encodeURIComponent(ns)}`
+    getJSON<{ ok: boolean; hits?: LabelHit[]; error?: string }>(
+      `/api/plugins/containers/k8s/label-search?cluster=${encodeURIComponent(clusterID)}&label=${encodeURIComponent(labelFilter.key + '=' + labelFilter.value)}${nsQ}`,
+    ).then((d) => {
+      if (!alive) return
+      if (d.ok) setLabelHits(d.hits || [])
+      else setLabelErr(d.error || '标签查询失败')
+    }).catch((e: any) => { if (alive) setLabelErr(String(e?.message || e)) })
+      .finally(() => { if (alive) setLabelBusy(false) })
+    return () => { alive = false }
+  }, [labelFilter, clusterID, ns])
+
+  const hitNodeId = (h: LabelHit) => {
+    const kind = HIT_KIND_TO_NODE[h.kind] || h.kind.toLowerCase()
+    return `${kind}/${h.namespace || ''}/${h.name}`
+  }
 
   const persist = useCallback((_ev: any, node: Node) => {
     if (node.type === 'laneHead') return
@@ -340,12 +564,14 @@ function TopoInner({ clusterID, namespaces }: Props) {
     return `${view.nodes.length} 节点 · ${view.edges.length} 条关系`
   }, [graph, view])
 
+  const selected = useMemo(() => view.nodes.find((n) => n.id === focusId) || null, [view, focusId])
+
   return (
     <div className="card k8s-table-card">
       <div className="card-head k8s-card-head">
         <div className="k8s-head-left">
           <span className="k8s-res-title">资源拓扑</span>
-          <span className="dim k8s-res-hint">入口 → 服务 → 工作负载 → Pod → 存储 / 节点</span>
+          <span className="dim k8s-res-hint">入口 → 服务 → 工作负载 → Pod → 配置/存储/节点</span>
           <span className="pill pill-sub">{loading ? '加载中…' : stats || '无数据'}</span>
         </div>
         <div className="k8s-head-actions">
@@ -377,8 +603,8 @@ function TopoInner({ clusterID, namespaces }: Props) {
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeDragStop={persist}
-            onNodeClick={(_e: any, n: Node) => { if (n.type === 'laneHead') return; if (focusId === n.id) clearFocus(); else setFocusId(n.id) }}
-            onPaneClick={() => { if (focusId) clearFocus() }}
+            onNodeClick={(_e: any, n: Node) => { if (n.type === 'laneHead') return; setFocusId(focusId === n.id ? '' : n.id) }}
+            onPaneClick={() => { if (focusId) clearFocus(); if (labelFilter) setLabelFilter(null) }}
             nodeTypes={NODE_TYPES}
             fitView
             minZoom={0.2}
@@ -389,6 +615,57 @@ function TopoInner({ clusterID, namespaces }: Props) {
             <Controls showInteractive={false} />
             <MiniMap pannable zoomable style={{ width: 140, height: 90 }} />
           </ReactFlow>
+
+          {selected && (
+            <TopoDetail
+              key={selected.id}
+              node={selected}
+              nodes={view.nodes}
+              edges={view.edges}
+              clusterID={clusterID}
+              onClose={() => setFocusId('')}
+              onSelect={(id) => setFocusId(id)}
+              onLabel={(k, v) => setLabelFilter({ key: k, value: v })}
+            />
+          )}
+
+          {labelFilter && (
+            <div className="k8s-topo-labelpanel" style={{
+              position: 'absolute', left: 8, top: 8, width: 330, maxWidth: 'calc(100% - 16px)', maxHeight: 'calc(100% - 70px)',
+              display: 'flex', flexDirection: 'column', background: 'var(--surface-solid)', border: '1px solid var(--border)',
+              borderRadius: 10, boxShadow: 'var(--shadow)', zIndex: 21, overflow: 'hidden', fontSize: 12,
+            }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 10px', borderBottom: '1px solid var(--border)' }}>
+                <span style={{ fontWeight: 600 }}>标签 {labelFilter.key}={labelFilter.value}</span>
+                <span className="dim" style={{ fontSize: 11 }}>{labelBusy ? '查询中…' : labelHits ? `${labelHits.length} 个资源` : ''}</span>
+                <button className="btn-glass-soft btn-glass-soft-sm" style={{ marginLeft: 'auto' }} onClick={() => setLabelFilter(null)}>✕</button>
+              </div>
+              <div style={{ overflow: 'auto', padding: '4px 6px 8px' }}>
+                {labelErr && <div className="banner banner-err" style={{ margin: '4px 0' }}>{labelErr}</div>}
+                {labelHits && labelHits.length === 0 && <div className="dim" style={{ padding: '6px 4px' }}>没有资源带这个标签</div>}
+                {labelHits && labelHits.map((h) => {
+                  const id = hitNodeId(h)
+                  const exists = view.nodes.some((n) => n.id === id)
+                  return (
+                    <button key={`${h.kind}/${h.namespace || ''}/${h.name}`} type="button"
+                      disabled={!exists}
+                      onClick={() => { setFocusId(id); setLabelFilter(null) }}
+                      title={exists ? '在拓扑图中定位' : '该资源不在当前拓扑图里'}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
+                        border: 'none', background: 'transparent', padding: '4px 6px', borderRadius: 4,
+                        fontSize: 11.5, color: exists ? 'var(--text)' : 'var(--text-dim)',
+                        cursor: exists ? 'pointer' : 'default',
+                      }}>
+                      <span style={{ color: 'var(--text-dim)', fontSize: 10, minWidth: 62 }}>{h.kind}</span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.name}</span>
+                      {h.namespace && <span style={{ marginLeft: 'auto', color: 'var(--text-dim)', fontSize: 10 }}>{h.namespace}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
