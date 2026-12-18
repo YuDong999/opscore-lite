@@ -75,3 +75,7 @@
 - 焦点视图里点「锁定此目标」→ 顶部出现「已锁定 ... 定位 / 解除」；刷新页面后点「定位」直接回到该标签的焦点视图。
 - 节点没有标签时退化为 node id 锁定（仅对不会重建的对象有意义）。
 - 选取标签优先级：`app.kubernetes.io/name` → `app` → `app.kubernetes.io/instance` → `k8s-app` → `app.kubernetes.io/component`，再取 selector/labels 的第一个。
+
+### 证书锁定\n
+- 证书管理（K8s 证书体检）里的锁定标识 = 集群 + 证书相对路径（如 `apiserver.crt` / `etcd/server.crt`），不依赖 master 主机、IP 或 certDir 前缀（kubeadm /etc/kubernetes/pki 与 binary /etc/kubernetes/ssl 都可）。
+- 每行有「锁定」按钮（存 localStorage `k8s-cert-lock:v1:<cluster>`）；锁定行高亮，顶部显示「已锁定 N 份」+「只看锁定」过滤；刷新后仍保留。
