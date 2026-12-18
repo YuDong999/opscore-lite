@@ -15,7 +15,6 @@ import ReactFlow, {
 import 'reactflow/dist/style.css'
 import { toPng, toSvg } from 'html-to-image'
 import { getJSON } from '../../../api/client'
-import { copyText } from '../../../lib/clipboard'
 
 interface TopoNodeRaw {
   id: string
@@ -26,6 +25,9 @@ interface TopoNodeRaw {
   sub?: string
   labels?: Record<string, string>
   selector?: Record<string, string>
+  /** 虚拟“标签”节点: 对应的 label 键/值 */
+  labelKey?: string
+  labelValue?: string
 }
 interface TopoEdgeRaw { source: string; target: string; label?: string; kind?: string }
 
@@ -48,6 +50,7 @@ const KIND_META: Record<string, { label: string; color: string }> = {
   node: { label: 'Node', color: '#64748b' },
   hpa: { label: 'HPA', color: '#f97316' },
   netpol: { label: 'NetworkPolicy', color: '#ef4444' },
+  label: { label: '标签', color: '#14b8a6' },
 }
 
 // 固定层序（列）。同一层里可放多个 kind（如 工作负载 列含 Deployment/STS/DS/Job/CronJob）。
@@ -58,9 +61,10 @@ const LAYER_OF: Record<string, number> = {
   configmap: 4, secret: 4, serviceaccount: 4,
   pvc: 5, pv: 6, storageclass: 7,
   node: 8, hpa: 9, netpol: 9,
+  label: 10,
 }
 const LANE_TITLE: Record<number, string> = {
-  0: '入口', 1: '服务', 2: '工作负载', 3: 'Pod', 4: '配置', 5: 'PVC', 6: 'PV', 7: 'StorageClass', 8: '节点', 9: '策略',
+  0: '入口', 1: '服务', 2: '工作负载', 3: 'Pod', 4: '配置', 5: 'PVC', 6: 'PV', 7: 'StorageClass', 8: '节点', 9: '策略', 10: '标签',
 }
 // 边语义配色：归属=accent / 选择器=绿 / 路由=橙 / 挂载=紫 / 绑定=灰虚线 / 扩缩=橙虚线 / 策略=红虚线 / 配置引用=青
 const EDGE_STYLE: Record<string, { color: string; dash?: string }> = {
@@ -72,9 +76,10 @@ const EDGE_STYLE: Record<string, { color: string; dash?: string }> = {
   scale: { color: '#f97316', dash: '4 3' },
   policy: { color: '#ef4444', dash: '3 3' },
   config: { color: '#0d9488' },
+  label: { color: '#14b8a6', dash: '2 3' },
 }
 const EDGE_KIND_LABEL: Record<string, string> = {
-  owns: '归属', selector: '选择器', route: '路由', mount: '挂载', bind: '绑定', scale: '扩缩容', policy: '策略', config: '配置引用',
+  owns: '归属', selector: '选择器', route: '路由', mount: '挂载', bind: '绑定', scale: '扩缩容', policy: '策略', config: '配置引用', label: '标签',
 }
 
 const NODE_W = 200
@@ -96,21 +101,63 @@ function visibleLabels(labels?: Record<string, string>): [string, string][] {
   return Object.entries(labels).filter(([k]) => !HIDDEN_LABEL_KEYS.has(k))
 }
 
-// 节点 kind → 后端 /api/.../k8s/yaml 的 res 参数
-const RES_OF_KIND: Record<string, string> = {
-  deployment: 'deployments', replicaset: 'replicasets', statefulset: 'statefulsets', daemonset: 'daemonsets',
-  job: 'jobs', cronjob: 'cronjobs', pod: 'pods', service: 'services', ingress: 'ingresses',
-  pvc: 'persistentvolumeclaims', pv: 'persistentvolumes', storageclass: 'storageclasses', node: 'nodes',
-  hpa: 'horizontalpodautoscalers', netpol: 'networkpolicies', configmap: 'configmaps', secret: 'secrets',
-  serviceaccount: 'serviceaccounts',
-}
-// 标签检索命中的 Kind 名 → 拓扑节点 kind
-const HIT_KIND_TO_NODE: Record<string, string> = {
-  PersistentVolumeClaim: 'pvc', PersistentVolume: 'pv', StorageClass: 'storageclass',
-  HorizontalPodAutoscaler: 'hpa', NetworkPolicy: 'netpol',
+// ── 焦点视图 ────────────────────────────────────────────────────────────────
+// 主图双击节点 → 以该节点为焦点，展开它的一跳上下游(含虚拟“标签”节点)；
+// 双击标签节点(或节点卡片上的标签 chip) → 该标签标记的所有资源。
+type TopoFocus = { kind: 'node'; id: string } | { kind: 'label'; key: string; value: string }
+
+const labelNodeId = (key: string, value: string) => `label:${key}=${value}`
+
+function nodeHasLabel(n: TopoNodeRaw, key: string, value: string): boolean {
+  return n.labels?.[key] === value || n.selector?.[key] === value
 }
 
-interface LabelHit { kind: string; res: string; namespace?: string; name: string }
+function buildFocusView(base: { nodes: TopoNodeRaw[]; edges: TopoEdgeRaw[] }, focus: TopoFocus | null): { nodes: TopoNodeRaw[]; edges: TopoEdgeRaw[] } {
+  if (!focus) return base
+  if (focus.kind === 'node') {
+    const center = base.nodes.find((n) => n.id === focus.id)
+    if (!center) return { nodes: [], edges: [] }
+    const keep = new Set<string>([center.id])
+    for (const e of base.edges) {
+      if (e.source === center.id) keep.add(e.target)
+      if (e.target === center.id) keep.add(e.source)
+    }
+    const nodes = base.nodes.filter((n) => keep.has(n.id))
+    const edges = base.edges.filter((e) => keep.has(e.source) && keep.has(e.target))
+    const seen = new Set(edges.map((e) => `${e.source}→${e.target}`))
+    const addEdge = (source: string, target: string) => {
+      const k = `${source}→${target}`
+      if (seen.has(k)) return
+      seen.add(k)
+      edges.push({ source, target, kind: 'label' })
+    }
+    // 焦点节点的 labels(metadata.labels + selector) → 虚拟标签节点
+    const labelPairs = new Map<string, string>()
+    for (const [k, v] of visibleLabels(center.labels)) labelPairs.set(k, v)
+    for (const [k, v] of Object.entries(center.selector || {})) labelPairs.set(k, v)
+    for (const [k, v] of labelPairs) {
+      const id = labelNodeId(k, v)
+      const count = base.nodes.filter((n) => nodeHasLabel(n, k, v)).length
+      nodes.push({ id, kind: 'label', name: `${k}=${v}`, status: `${count} 个资源`, sub: '标签', labelKey: k, labelValue: v })
+      addEdge(center.id, id)
+      for (const n of nodes) {
+        if (n.id !== center.id && n.id !== id && nodeHasLabel(n, k, v)) addEdge(id, n.id)
+      }
+    }
+    return { nodes, edges }
+  }
+  // 标签焦点：所有带该标签(metadata.labels / selector)的资源 + 一个标签中心节点
+  const matched = base.nodes.filter((n) => nodeHasLabel(n, focus.key, focus.value))
+  const id = labelNodeId(focus.key, focus.value)
+  const nodes: TopoNodeRaw[] = [
+    { id, kind: 'label', name: `${focus.key}=${focus.value}`, status: `${matched.length} 个资源`, sub: '标签', labelKey: focus.key, labelValue: focus.value },
+    ...matched,
+  ]
+  const ms = new Set(matched.map((n) => n.id))
+  const edges: TopoEdgeRaw[] = matched.map((n) => ({ source: id, target: n.id, kind: 'label' }))
+  for (const e of base.edges) if (ms.has(e.source) && ms.has(e.target)) edges.push(e)
+  return { nodes, edges }
+}
 
 // ReplicaSet 折叠：Deployment→ReplicaSet→Pod 合成 Deployment→Pod，并去掉 ReplicaSet 节点
 function collapseReplicaSets(nodes: TopoNodeRaw[], edges: TopoEdgeRaw[]): { nodes: TopoNodeRaw[]; edges: TopoEdgeRaw[] } {
@@ -267,142 +314,6 @@ function edgeVisual(kind?: string) {
   }
 }
 
-// 节点详情抽屉：点击标签可全集群检索；关系列表可点击跳到相邻节点；底部按需拉取 YAML。
-function TopoDetail({ node, nodes, edges, clusterID, onClose, onSelect, onLabel }: {
-  node: TopoNodeRaw
-  nodes: TopoNodeRaw[]
-  edges: TopoEdgeRaw[]
-  clusterID: string
-  onClose: () => void
-  onSelect: (id: string) => void
-  onLabel: (key: string, value: string) => void
-}) {
-  const [yaml, setYaml] = useState('')
-  const [yamlBusy, setYamlBusy] = useState(true)
-  const [yamlErr, setYamlErr] = useState('')
-
-  useEffect(() => {
-    const res = RES_OF_KIND[node.kind]
-    if (!res) { setYamlBusy(false); setYamlErr('该类型暂不支持 YAML 查看'); return }
-    let alive = true
-    setYamlBusy(true); setYamlErr(''); setYaml('')
-    getJSON<{ ok: boolean; yaml?: string; error?: string }>(
-      `/api/plugins/containers/k8s/yaml?cluster=${encodeURIComponent(clusterID)}&res=${res}&ns=${encodeURIComponent(node.namespace || '')}&name=${encodeURIComponent(node.name)}`,
-    ).then((d) => {
-      if (!alive) return
-      if (d.ok && typeof d.yaml === 'string') setYaml(d.yaml)
-      else setYamlErr(d.error || 'YAML 加载失败')
-    }).catch((e: any) => { if (alive) setYamlErr(String(e?.message || e)) })
-      .finally(() => { if (alive) setYamlBusy(false) })
-    return () => { alive = false }
-  }, [node.id, clusterID])
-
-  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
-  const incoming = useMemo(() => edges.filter((e) => e.target === node.id), [edges, node.id])
-  const outgoing = useMemo(() => edges.filter((e) => e.source === node.id), [edges, node.id])
-  const meta = KIND_META[node.kind] || { label: node.kind, color: 'var(--accent)' }
-  const labels = visibleLabels(node.labels)
-  const sel = node.selector && Object.keys(node.selector).length ? Object.entries(node.selector) : []
-
-  const relRow = (e: TopoEdgeRaw, otherId: string) => {
-    const other = byId.get(otherId)
-    if (!other) return null
-    const om = KIND_META[other.kind] || { label: other.kind, color: 'var(--accent)' }
-    return (
-      <button key={otherId + '|' + (e.kind || '')} type="button" onClick={() => onSelect(otherId)}
-        style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', textAlign: 'left', border: 'none', background: 'transparent', padding: '3px 4px', fontSize: 11, color: 'var(--text)', cursor: 'pointer', borderRadius: 4 }}
-        onMouseEnter={(ev) => { ev.currentTarget.style.background = 'var(--row-hover)' }}
-        onMouseLeave={(ev) => { ev.currentTarget.style.background = 'transparent' }}>
-        <span style={{ width: 5, height: 5, borderRadius: '50%', background: om.color, flexShrink: 0 }} />
-        <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>{om.label}</span>
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{other.name}</span>
-        <span style={{ marginLeft: 'auto', color: 'var(--text-dim)', fontSize: 10, flexShrink: 0 }}>{EDGE_KIND_LABEL[e.kind || ''] || e.kind}</span>
-      </button>
-    )
-  }
-
-  return (
-    <div className="k8s-topo-detail" style={{
-      position: 'absolute', top: 8, right: 8, bottom: 8, width: 350, maxWidth: 'calc(100% - 16px)',
-      display: 'flex', flexDirection: 'column', background: 'var(--surface-solid)', border: '1px solid var(--border)',
-      borderRadius: 10, boxShadow: 'var(--shadow)', zIndex: 20, overflow: 'hidden', fontSize: 12,
-    }} onClick={(e) => e.stopPropagation()}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid var(--border)' }}>
-        <span style={{ flexShrink: 0, fontSize: 10, fontWeight: 700, color: meta.color }}>{meta.label}</span>
-        <span style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={node.name}>{node.name}</span>
-        <button className="btn-glass-soft btn-glass-soft-sm" style={{ marginLeft: 'auto', flexShrink: 0 }} onClick={onClose}>✕</button>
-      </div>
-      <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 12px 12px' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', color: 'var(--text-dim)', fontSize: 11, marginBottom: 8 }}>
-          {node.namespace && <span>命名空间 <b style={{ color: 'var(--text)' }}>{node.namespace}</b></span>}
-          {node.status && <span>状态 <b style={{ color: 'var(--text)' }}>{node.status}</b></span>}
-          {node.sub && <span>摘要 <b style={{ color: 'var(--text)' }}>{node.sub}</b></span>}
-        </div>
-
-        {sel.length > 0 && (
-          <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 4 }}>选择器</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-              {sel.map(([k, v]) => (
-                <button key={k} type="button" className="k8s-topo-chip" onClick={() => onLabel(k, v)} title="点击查看带该标签的全部资源">{k}={v}</button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {labels.length > 0 && (
-          <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 4 }}>标签</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-              {labels.map(([k, v]) => (
-                <button key={k} type="button" className="k8s-topo-chip" onClick={() => onLabel(k, v)} title="点击查看带该标签的全部资源">{k}={v}</button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {(incoming.length + outgoing.length) > 0 && (
-          <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 2 }}>
-              关系 <span style={{ fontWeight: 400 }}>{incoming.length + outgoing.length}</span>
-            </div>
-            {incoming.length > 0 && (
-              <div>
-                <div style={{ fontSize: 10, color: 'var(--text-dim)', margin: '3px 0 1px' }}>上游 · 指向本对象</div>
-                {incoming.map((e) => relRow(e, e.source))}
-              </div>
-            )}
-            {outgoing.length > 0 && (
-              <div>
-                <div style={{ fontSize: 10, color: 'var(--text-dim)', margin: '3px 0 1px' }}>下游 · 本对象指向</div>
-                {outgoing.map((e) => relRow(e, e.target))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 4 }}>
-            YAML
-            {yaml && (
-              <button className="btn-glass-soft btn-glass-soft-sm" style={{ marginLeft: 'auto' }} onClick={() => { void copyText(yaml) }}>复制</button>
-            )}
-          </div>
-          {yamlBusy
-            ? <div style={{ color: 'var(--text-dim)' }}>加载中…</div>
-            : yamlErr
-              ? <div className="banner banner-err" style={{ margin: 0 }}>{yamlErr}</div>
-              : <pre style={{
-                  margin: 0, padding: '6px 8px', borderRadius: 6, border: '1px solid var(--border)',
-                  background: 'var(--editor-surface)', fontSize: 10.5, lineHeight: 1.5, overflow: 'auto',
-                  maxHeight: 340, whiteSpace: 'pre', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: 'var(--text)',
-                }}>{yaml}</pre>}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 function TopoInner({ clusterID, namespaces }: Props) {
   const [ns, setNs] = useState('all')
   const [showRS, setShowRS] = useState(false)
@@ -410,17 +321,14 @@ function TopoInner({ clusterID, namespaces }: Props) {
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
   const [focusId, setFocusId] = useState('')
+  const [focusStack, setFocusStack] = useState<TopoFocus[]>([])
   const [nodes, setNodes, onNodesChange] = useNodesState([])
   const [edges, setEdges, onEdgesChange] = useEdgesState([])
-  const [labelFilter, setLabelFilter] = useState<{ key: string; value: string } | null>(null)
-  const [labelHits, setLabelHits] = useState<LabelHit[] | null>(null)
-  const [labelBusy, setLabelBusy] = useState(false)
-  const [labelErr, setLabelErr] = useState('')
   const { fitView } = useReactFlow()
   const wrapRef = useRef<HTMLDivElement>(null)
-  // 卡片标签点击 → 打开标签检索(用 ref 让节点 data 拿到稳定入口)
+  // 卡片标签点击 → 进入该标签的焦点视图（用 ref 让节点 data 拿到稳定入口）
   const openLabelRef = useRef<(key: string, value: string) => void>(() => {})
-  openLabelRef.current = (key: string, value: string) => { setLabelFilter({ key, value }) }
+  openLabelRef.current = (key: string, value: string) => { setFocusStack((s) => [...s, { kind: 'label', key, value }]) }
 
   const load = useCallback(() => {
     if (!clusterID) return
@@ -437,18 +345,25 @@ function TopoInner({ clusterID, namespaces }: Props) {
       .finally(() => setLoading(false))
   }, [clusterID, ns])
   useEffect(load, [load])
-  useEffect(() => { setFocusId('') }, [clusterID, ns])
+  useEffect(() => { setFocusId(''); setFocusStack([]) }, [clusterID, ns])
 
-  // 视图图：默认折叠 ReplicaSet（工作负载直接连 Pod）
-  const view = useMemo(() => {
+  // 基础图：默认折叠 ReplicaSet（工作负载直接连 Pod）
+  const baseView = useMemo(() => {
     if (!graph) return { nodes: [] as TopoNodeRaw[], edges: [] as TopoEdgeRaw[] }
     return showRS ? graph : collapseReplicaSets(graph.nodes, graph.edges)
   }, [graph, showRS])
 
+  // 当前视图 = 基础图，或焦点钻取子图（双击节点/标签进入）
+  const currentFocus: TopoFocus | null = focusStack.length > 0 ? focusStack[focusStack.length - 1] : null
+  const view = useMemo(() => buildFocusView(baseView, currentFocus), [baseView, currentFocus])
+
   useEffect(() => {
     if (!graph) return
     let saved: Record<string, { x: number; y: number }> | null = null
-    try { saved = JSON.parse(localStorage.getItem(posKey(clusterID, ns)) || 'null') } catch { saved = null }
+    // 焦点视图按分层自动布局，不沿用主图的手动拖拽坐标
+    if (focusStack.length === 0) {
+      try { saved = JSON.parse(localStorage.getItem(posKey(clusterID, ns)) || 'null') } catch { saved = null }
+    }
     const { pos, headers } = buildLayeredLayout(view)
     const flowNodes: Node[] = [
       ...view.nodes.map((n) => ({
@@ -510,30 +425,21 @@ function TopoInner({ clusterID, namespaces }: Props) {
 
   const clearFocus = useCallback(() => {
     setFocusId('')
+    setFocusStack([])
     setTimeout(() => { try { fitView({ padding: 0.06, minZoom: 0.25, maxZoom: 1.1, duration: 200 }) } catch { /* noop */ } }, 60)
   }, [fitView])
 
-  // 标签检索：点击节点/卡片上的标签 chip 时触发
-  useEffect(() => {
-    if (!labelFilter) { setLabelHits(null); setLabelErr(''); return }
-    let alive = true
-    setLabelBusy(true); setLabelErr(''); setLabelHits(null)
-    const nsQ = ns === 'all' ? '' : `&ns=${encodeURIComponent(ns)}`
-    getJSON<{ ok: boolean; hits?: LabelHit[]; error?: string }>(
-      `/api/plugins/containers/k8s/label-search?cluster=${encodeURIComponent(clusterID)}&label=${encodeURIComponent(labelFilter.key + '=' + labelFilter.value)}${nsQ}`,
-    ).then((d) => {
-      if (!alive) return
-      if (d.ok) setLabelHits(d.hits || [])
-      else setLabelErr(d.error || '标签查询失败')
-    }).catch((e: any) => { if (alive) setLabelErr(String(e?.message || e)) })
-      .finally(() => { if (alive) setLabelBusy(false) })
-    return () => { alive = false }
-  }, [labelFilter, clusterID, ns])
-
-  const hitNodeId = (h: LabelHit) => {
-    const kind = HIT_KIND_TO_NODE[h.kind] || h.kind.toLowerCase()
-    return `${kind}/${h.namespace || ''}/${h.name}`
-  }
+  // 双击节点 → 以该节点为焦点开新拓扑图；双击标签节点 → 该标签标记的所有资源
+  const enterFocus = useCallback((nodeId: string) => {
+    const raw = view.nodes.find((n) => n.id === nodeId)
+    if (!raw) return
+    setFocusId('')
+    if (raw.kind === 'label' && raw.labelKey !== undefined && raw.labelValue !== undefined) {
+      setFocusStack((s) => [...s, { kind: 'label', key: raw.labelKey as string, value: raw.labelValue as string }])
+    } else {
+      setFocusStack((s) => [...s, { kind: 'node', id: raw.id }])
+    }
+  }, [view])
 
   const persist = useCallback((_ev: any, node: Node) => {
     if (node.type === 'laneHead') return
@@ -564,14 +470,19 @@ function TopoInner({ clusterID, namespaces }: Props) {
     return `${view.nodes.length} 节点 · ${view.edges.length} 条关系`
   }, [graph, view])
 
-  const selected = useMemo(() => view.nodes.find((n) => n.id === focusId) || null, [view, focusId])
+  const focusTitle = (f: TopoFocus): string => {
+    if (f.kind === 'label') return `标签 ${f.key}=${f.value}`
+    const n = baseView.nodes.find((x) => x.id === f.id)
+    if (!n) return f.id
+    return `${(KIND_META[n.kind] || { label: n.kind }).label} ${n.name}`
+  }
 
   return (
     <div className="card k8s-table-card">
       <div className="card-head k8s-card-head">
         <div className="k8s-head-left">
           <span className="k8s-res-title">资源拓扑</span>
-          <span className="dim k8s-res-hint">入口 → 服务 → 工作负载 → Pod → 配置/存储/节点</span>
+          <span className="dim k8s-res-hint">双击节点：以它为焦点展开上下游 · 双击标签：该标签的所有资源</span>
           <span className="pill pill-sub">{loading ? '加载中…' : stats || '无数据'}</span>
         </div>
         <div className="k8s-head-actions">
@@ -592,6 +503,19 @@ function TopoInner({ clusterID, namespaces }: Props) {
         </div>
       </div>
       {err && <div className="banner banner-err">{err}</div>}
+      {focusStack.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '0 0 8px', fontSize: 12 }}>
+          <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => setFocusStack((s) => s.slice(0, -1))}>← 返回上一层</button>
+          <button className="btn-glass-soft btn-glass-soft-sm" onClick={() => setFocusStack([])}>总览</button>
+          <span className="dim">焦点：</span>
+          {focusStack.map((f, i) => (
+            <button key={i} type="button" className="btn-glass-soft btn-glass-soft-sm"
+              style={{ fontWeight: i === focusStack.length - 1 ? 600 : 400 }}
+              onClick={() => setFocusStack((s) => s.slice(0, i + 1))}
+              title="回到这一层焦点">{focusTitle(f)}</button>
+          ))}
+        </div>
+      )}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div ref={wrapRef} style={{ flex: 1, minHeight: 360, border: '1px solid var(--border)', borderRadius: 6, overflow: 'hidden', position: 'relative' }}>
           {!loading && graph && view.nodes.length === 0 && (
@@ -602,9 +526,10 @@ function TopoInner({ clusterID, namespaces }: Props) {
             edges={edges}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
-            onNodeDragStop={persist}
+            onNodeDragStop={(e, n) => { if (focusStack.length === 0) persist(e, n) }}
             onNodeClick={(_e: any, n: Node) => { if (n.type === 'laneHead') return; setFocusId(focusId === n.id ? '' : n.id) }}
-            onPaneClick={() => { if (focusId) clearFocus(); if (labelFilter) setLabelFilter(null) }}
+            onNodeDoubleClick={(_e: any, n: Node) => { if (n.type === 'laneHead') return; enterFocus(n.id) }}
+            onPaneClick={() => { if (focusId) setFocusId('') }}
             nodeTypes={NODE_TYPES}
             fitView
             minZoom={0.2}
@@ -615,57 +540,6 @@ function TopoInner({ clusterID, namespaces }: Props) {
             <Controls showInteractive={false} />
             <MiniMap pannable zoomable style={{ width: 140, height: 90 }} />
           </ReactFlow>
-
-          {selected && (
-            <TopoDetail
-              key={selected.id}
-              node={selected}
-              nodes={view.nodes}
-              edges={view.edges}
-              clusterID={clusterID}
-              onClose={() => setFocusId('')}
-              onSelect={(id) => setFocusId(id)}
-              onLabel={(k, v) => setLabelFilter({ key: k, value: v })}
-            />
-          )}
-
-          {labelFilter && (
-            <div className="k8s-topo-labelpanel" style={{
-              position: 'absolute', left: 8, top: 8, width: 330, maxWidth: 'calc(100% - 16px)', maxHeight: 'calc(100% - 70px)',
-              display: 'flex', flexDirection: 'column', background: 'var(--surface-solid)', border: '1px solid var(--border)',
-              borderRadius: 10, boxShadow: 'var(--shadow)', zIndex: 21, overflow: 'hidden', fontSize: 12,
-            }} onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 10px', borderBottom: '1px solid var(--border)' }}>
-                <span style={{ fontWeight: 600 }}>标签 {labelFilter.key}={labelFilter.value}</span>
-                <span className="dim" style={{ fontSize: 11 }}>{labelBusy ? '查询中…' : labelHits ? `${labelHits.length} 个资源` : ''}</span>
-                <button className="btn-glass-soft btn-glass-soft-sm" style={{ marginLeft: 'auto' }} onClick={() => setLabelFilter(null)}>✕</button>
-              </div>
-              <div style={{ overflow: 'auto', padding: '4px 6px 8px' }}>
-                {labelErr && <div className="banner banner-err" style={{ margin: '4px 0' }}>{labelErr}</div>}
-                {labelHits && labelHits.length === 0 && <div className="dim" style={{ padding: '6px 4px' }}>没有资源带这个标签</div>}
-                {labelHits && labelHits.map((h) => {
-                  const id = hitNodeId(h)
-                  const exists = view.nodes.some((n) => n.id === id)
-                  return (
-                    <button key={`${h.kind}/${h.namespace || ''}/${h.name}`} type="button"
-                      disabled={!exists}
-                      onClick={() => { setFocusId(id); setLabelFilter(null) }}
-                      title={exists ? '在拓扑图中定位' : '该资源不在当前拓扑图里'}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
-                        border: 'none', background: 'transparent', padding: '4px 6px', borderRadius: 4,
-                        fontSize: 11.5, color: exists ? 'var(--text)' : 'var(--text-dim)',
-                        cursor: exists ? 'pointer' : 'default',
-                      }}>
-                      <span style={{ color: 'var(--text-dim)', fontSize: 10, minWidth: 62 }}>{h.kind}</span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.name}</span>
-                      {h.namespace && <span style={{ marginLeft: 'auto', color: 'var(--text-dim)', fontSize: 10 }}>{h.namespace}</span>}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>
