@@ -277,34 +277,38 @@ func inspectMasterCerts(t masterTarget, sh installShape) ([]certFile, error) {
 
 // inspectOneCert 用 openssl 解析单份证书
 func inspectOneCert(t masterTarget, path string) (certFile, error) {
-	out, err := runOnMaster(t, []string{"sh", "-c", fmt.Sprintf(
-		`openssl x509 -in %s -noout -enddate -issuer -fingerprint -sha1 -serial 2>/dev/null`, shellQuote(path))})
-	if err != nil || strings.TrimSpace(out) == "" {
-		return certFile{}, fmt.Errorf("解析失败")
-	}
-	c := certFile{
-		Name:   filepath.Base(path),
-		Path:   path,
-		Type:   classifyCert(path),
-		Issuer: "-",
-		Sha1:   "-",
-	}
-	for _, l := range strings.Split(out, "\n") {
-		l = strings.TrimSpace(l)
-		switch {
-		case strings.HasPrefix(l, "notAfter="):
-			c.Expires = strings.TrimSpace(strings.TrimPrefix(l, "notAfter="))
-			c.Remain = humanRemain(c.Expires)
-		case strings.HasPrefix(l, "issuer="):
-			c.Issuer = strings.TrimSpace(strings.TrimPrefix(l, "issuer="))
-		case strings.HasPrefix(l, "SHA1 Fingerprint="):
-			c.Sha1 = strings.TrimSpace(strings.TrimPrefix(l, "SHA1 Fingerprint="))
+	argv := []string{"sh", "-c", fmt.Sprintf(
+		`openssl x509 -in %s -noout -enddate -issuer -fingerprint -sha1 -serial 2>/dev/null`, shellQuote(path))}
+	// 逐份 SSH 调 openssl，偶发一次空输出/残缺输出会让体检表出现“解析失败”，整个解析重试两次再定论
+	for attempt := 0; attempt < 3; attempt++ {
+		out, err := runOnMaster(t, argv)
+		if err == nil && strings.TrimSpace(out) != "" {
+			c := certFile{
+				Name:   filepath.Base(path),
+				Path:   path,
+				Type:   classifyCert(path),
+				Issuer: "-",
+				Sha1:   "-",
+			}
+			for _, l := range strings.Split(out, "\n") {
+				l = strings.TrimSpace(l)
+				switch {
+				case strings.HasPrefix(l, "notAfter="):
+					c.Expires = strings.TrimSpace(strings.TrimPrefix(l, "notAfter="))
+					c.Remain = humanRemain(c.Expires)
+				case strings.HasPrefix(l, "issuer="):
+					c.Issuer = strings.TrimSpace(strings.TrimPrefix(l, "issuer="))
+				case strings.HasPrefix(l, "SHA1 Fingerprint="):
+					c.Sha1 = strings.TrimSpace(strings.TrimPrefix(l, "SHA1 Fingerprint="))
+				}
+			}
+			if c.Expires != "" {
+				return c, nil
+			}
 		}
+		time.Sleep(120 * time.Millisecond)
 	}
-	if c.Expires == "" {
-		return certFile{}, fmt.Errorf("未解析到 notAfter")
-	}
-	return c, nil
+	return certFile{}, fmt.Errorf("解析失败")
 }
 
 // classifyCert 按文件名归类证书用途 (粗分类, 足够体检)
