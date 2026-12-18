@@ -101,6 +101,8 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 	cms, _ := cs.CoreV1().ConfigMaps(ns).List(ctx, metav1.ListOptions{})
 	secs, _ := cs.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{})
 	sas, _ := cs.CoreV1().ServiceAccounts(ns).List(ctx, metav1.ListOptions{})
+	epsList, _ := cs.DiscoveryV1().EndpointSlices(ns).List(ctx, metav1.ListOptions{})
+	ics, _ := cs.NetworkingV1().IngressClasses().List(ctx, metav1.ListOptions{})
 
 	// ── 2) 节点 ──────────────────────────────────────────────────
 	for i := range deploys.Items {
@@ -252,6 +254,15 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 		addNode(TopoNode{ID: topoID("serviceaccount", sa.Namespace, sa.Name), Kind: "serviceaccount", Name: sa.Name, NS: sa.Namespace,
 			Sub: "ServiceAccount", Labels: sa.Labels})
 	}
+	for i := range epsList.Items {
+		e := &epsList.Items[i]
+		addNode(TopoNode{ID: topoID("endpointslice", e.Namespace, e.Name), Kind: "endpointslice", Name: e.Name, NS: e.Namespace,
+			Status: fmt.Sprintf("%d endpoints", len(e.Endpoints)), Sub: e.Labels["kubernetes.io/service-name"], Labels: e.Labels})
+	}
+	for i := range ics.Items {
+		ic := &ics.Items[i]
+		addNode(TopoNode{ID: topoID("ingressclass", "", ic.Name), Kind: "ingressclass", Name: ic.Name, Sub: "IngressClass"})
+	}
 
 	// ── 3) 边 ────────────────────────────────────────────────────
 	// 3.1 ownerReference: Deployment→RS→Pod, StatefulSet/DaemonSet→Pod, CronJob→Job→Pod
@@ -279,6 +290,25 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 				continue
 			}
 			addEdge(TopoEdge{Source: topoID(ok, ns, r.Name), Target: topoID(kind, ns, name), Kind: "owns"})
+		}
+	}
+	// 3.2b Service → EndpointSlice → Pod (kubernetes.io/service-name 标签 + targetRef)
+	for i := range epsList.Items {
+		e := &epsList.Items[i]
+		svcName := e.Labels["kubernetes.io/service-name"]
+		if svcName != "" {
+			addEdge(TopoEdge{Source: topoID("service", e.Namespace, svcName), Target: topoID("endpointslice", e.Namespace, e.Name), Kind: "endpoint"})
+		}
+		for _, ep := range e.Endpoints {
+			tr := ep.TargetRef
+			if tr == nil || tr.Kind != "Pod" || tr.Name == "" {
+				continue
+			}
+			ns := tr.Namespace
+			if ns == "" {
+				ns = e.Namespace
+			}
+			addEdge(TopoEdge{Source: topoID("endpointslice", e.Namespace, e.Name), Target: topoID("pod", ns, tr.Name), Kind: "endpoint"})
 		}
 	}
 	for i := range rsList.Items {
@@ -332,6 +362,13 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			}
 		}
 	}
+	// 3.3b Ingress → IngressClass
+	for i := range ings.Items {
+		ing := &ings.Items[i]
+		if cn := ingressClassOf(ing); cn != "" {
+			addEdge(TopoEdge{Source: topoID("ingress", ing.Namespace, ing.Name), Target: topoID("ingressclass", "", cn), Kind: "route"})
+		}
+	}
 
 	// 3.4 Pod → PVC → PV → StorageClass; Pod → Node
 	for i := range pods.Items {
@@ -376,42 +413,42 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 			}
 		}
 	}
-	// 3.4c Pod → ConfigMap / Secret / ServiceAccount (volumes / projected / envFrom / env / imagePullSecrets / serviceAccountName)
-	addConfigRef := func(p *corev1.Pod, kind, name string) {
-		if name == "" {
-			return
+	// 3.4c Pod / 工作负载模板 → ConfigMap / Secret / ServiceAccount
+	// (volumes / projected / envFrom / env / imagePullSecrets / serviceAccountName)
+	addSpecConfigRefs := func(srcID, srcNS string, ps corev1.PodSpec) {
+		addRef := func(kind, name string) {
+			if name == "" {
+				return
+			}
+			addEdge(TopoEdge{Source: srcID, Target: topoID(kind, srcNS, name), Kind: "config"})
 		}
-		addEdge(TopoEdge{Source: topoID("pod", p.Namespace, p.Name), Target: topoID(kind, p.Namespace, name), Kind: "config"})
-	}
-	for i := range pods.Items {
-		p := &pods.Items[i]
-		for _, v := range p.Spec.Volumes {
+		for _, v := range ps.Volumes {
 			if v.ConfigMap != nil {
-				addConfigRef(p, "configmap", v.ConfigMap.Name)
+				addRef("configmap", v.ConfigMap.Name)
 			}
 			if v.Secret != nil {
-				addConfigRef(p, "secret", v.Secret.SecretName)
+				addRef("secret", v.Secret.SecretName)
 			}
 			if v.Projected != nil {
 				for _, src := range v.Projected.Sources {
 					if src.ConfigMap != nil {
-						addConfigRef(p, "configmap", src.ConfigMap.Name)
+						addRef("configmap", src.ConfigMap.Name)
 					}
 					if src.Secret != nil {
-						addConfigRef(p, "secret", src.Secret.Name)
+						addRef("secret", src.Secret.Name)
 					}
 				}
 			}
 		}
-		containers := append([]corev1.Container{}, p.Spec.InitContainers...)
-		containers = append(containers, p.Spec.Containers...)
+		containers := append([]corev1.Container{}, ps.InitContainers...)
+		containers = append(containers, ps.Containers...)
 		for _, c := range containers {
 			for _, ef := range c.EnvFrom {
 				if ef.ConfigMapRef != nil {
-					addConfigRef(p, "configmap", ef.ConfigMapRef.Name)
+					addRef("configmap", ef.ConfigMapRef.Name)
 				}
 				if ef.SecretRef != nil {
-					addConfigRef(p, "secret", ef.SecretRef.Name)
+					addRef("secret", ef.SecretRef.Name)
 				}
 			}
 			for _, e := range c.Env {
@@ -419,19 +456,48 @@ func (m *Manager) Topology(ctx context.Context, clusterID, ns string) (*TopoGrap
 					continue
 				}
 				if e.ValueFrom.ConfigMapKeyRef != nil {
-					addConfigRef(p, "configmap", e.ValueFrom.ConfigMapKeyRef.Name)
+					addRef("configmap", e.ValueFrom.ConfigMapKeyRef.Name)
 				}
 				if e.ValueFrom.SecretKeyRef != nil {
-					addConfigRef(p, "secret", e.ValueFrom.SecretKeyRef.Name)
+					addRef("secret", e.ValueFrom.SecretKeyRef.Name)
 				}
 			}
 		}
-		for _, ips := range p.Spec.ImagePullSecrets {
-			addConfigRef(p, "secret", ips.Name)
+		for _, ips := range ps.ImagePullSecrets {
+			addRef("secret", ips.Name)
 		}
-		if p.Spec.ServiceAccountName != "" {
-			addConfigRef(p, "serviceaccount", p.Spec.ServiceAccountName)
+		if ps.ServiceAccountName != "" {
+			addRef("serviceaccount", ps.ServiceAccountName)
 		}
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		addSpecConfigRefs(topoID("pod", p.Namespace, p.Name), p.Namespace, p.Spec)
+	}
+	// 工作负载的 Pod 模板里声明的配置引用(即使当前没有 Pod / 缩容为 0 也保留这条声明关系)
+	for i := range deploys.Items {
+		d := &deploys.Items[i]
+		addSpecConfigRefs(topoID("deployment", d.Namespace, d.Name), d.Namespace, d.Spec.Template.Spec)
+	}
+	for i := range stsList.Items {
+		s := &stsList.Items[i]
+		addSpecConfigRefs(topoID("statefulset", s.Namespace, s.Name), s.Namespace, s.Spec.Template.Spec)
+	}
+	for i := range dsList.Items {
+		d := &dsList.Items[i]
+		addSpecConfigRefs(topoID("daemonset", d.Namespace, d.Name), d.Namespace, d.Spec.Template.Spec)
+	}
+	for i := range jobs.Items {
+		j := &jobs.Items[i]
+		addSpecConfigRefs(topoID("job", j.Namespace, j.Name), j.Namespace, j.Spec.Template.Spec)
+	}
+	for i := range cronjobs.Items {
+		c := &cronjobs.Items[i]
+		addSpecConfigRefs(topoID("cronjob", c.Namespace, c.Name), c.Namespace, c.Spec.JobTemplate.Spec.Template.Spec)
+	}
+	for i := range rsList.Items {
+		r := &rsList.Items[i]
+		addSpecConfigRefs(topoID("replicaset", r.Namespace, r.Name), r.Namespace, r.Spec.Template.Spec)
 	}
 
 	// 3.5 HPA → 目标工作负载

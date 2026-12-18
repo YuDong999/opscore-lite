@@ -33,7 +33,9 @@ interface TopoEdgeRaw { source: string; target: string; label?: string; kind?: s
 
 const KIND_META: Record<string, { label: string; color: string }> = {
   ingress: { label: 'Ingress', color: '#f59e0b' },
+  ingressclass: { label: 'IngressClass', color: '#f59e0b' },
   service: { label: 'Service', color: '#22c55e' },
+  endpointslice: { label: 'EndpointSlice', color: '#22c55e' },
   deployment: { label: 'Deployment', color: '#6366f1' },
   replicaset: { label: 'ReplicaSet', color: '#818cf8' },
   statefulset: { label: 'StatefulSet', color: '#6366f1' },
@@ -55,7 +57,7 @@ const KIND_META: Record<string, { label: string; color: string }> = {
 
 // 固定层序（列）。同一层里可放多个 kind（如 工作负载 列含 Deployment/STS/DS/Job/CronJob）。
 const LAYER_OF: Record<string, number> = {
-  ingress: 0, service: 1,
+  ingress: 0, ingressclass: 0, service: 1, endpointslice: 1.5,
   deployment: 2, statefulset: 2, daemonset: 2, job: 2, cronjob: 2, replicaset: 2,
   pod: 3,
   configmap: 4, secret: 4, serviceaccount: 4,
@@ -64,7 +66,7 @@ const LAYER_OF: Record<string, number> = {
   label: 10,
 }
 const LANE_TITLE: Record<number, string> = {
-  0: '入口', 1: '服务', 2: '工作负载', 3: 'Pod', 4: '配置', 5: 'PVC', 6: 'PV', 7: 'StorageClass', 8: '节点', 9: '策略', 10: '标签',
+  0: '入口', 1: '服务', 1.5: '端点', 2: '工作负载', 3: 'Pod', 4: '配置', 5: 'PVC', 6: 'PV', 7: 'StorageClass', 8: '节点', 9: '策略', 10: '标签',
 }
 // 边语义配色：归属=accent / 选择器=绿 / 路由=橙 / 挂载=紫 / 绑定=灰虚线 / 扩缩=橙虚线 / 策略=红虚线 / 配置引用=青
 const EDGE_STYLE: Record<string, { color: string; dash?: string }> = {
@@ -77,9 +79,10 @@ const EDGE_STYLE: Record<string, { color: string; dash?: string }> = {
   policy: { color: '#ef4444', dash: '3 3' },
   config: { color: '#0d9488' },
   label: { color: '#14b8a6', dash: '2 3' },
+  endpoint: { color: '#16a34a', dash: '2 2' },
 }
 const EDGE_KIND_LABEL: Record<string, string> = {
-  owns: '归属', selector: '选择器', route: '路由', mount: '挂载', bind: '绑定', scale: '扩缩容', policy: '策略', config: '配置引用', label: '标签',
+  owns: '归属', selector: '选择器', route: '路由', mount: '挂载', bind: '绑定', scale: '扩缩容', policy: '策略', config: '配置引用', label: '标签', endpoint: '端点',
 }
 
 const NODE_W = 200
