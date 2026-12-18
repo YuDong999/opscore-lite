@@ -111,6 +111,28 @@ type TopoFocus = { kind: 'node'; id: string } | { kind: 'label'; key: string; va
 
 const labelNodeId = (key: string, value: string) => `label:${key}=${value}`
 
+// ── 目标锁定 ────────────────────────────────────────────────────────────────
+// 锁定不依赖 Pod 名/节点/UID，而是用「标签选择器」这种跨 Deployment/StatefulSet/换节点的稳定标识：
+// 重建 Pod、滚动更新、迁移节点后，仍可按同一个 label 直接定位回该目标。
+type TargetLock =
+  | { kind: 'label'; key: string; value: string }
+  | { kind: 'node'; id: string; title: string }
+
+const lockStorageKey = (clusterID: string) => `k8s-topo-lock:v1:${clusterID}`
+
+const LOCK_LABEL_PREF = ['app.kubernetes.io/name', 'app', 'app.kubernetes.io/instance', 'k8s-app', 'app.kubernetes.io/component']
+
+function lockLabelOf(n: TopoNodeRaw): { key: string; value: string } | null {
+  const pairs: [string, string][] = []
+  if (n.selector) pairs.push(...Object.entries(n.selector))
+  pairs.push(...visibleLabels(n.labels))
+  for (const k of LOCK_LABEL_PREF) {
+    const hit = pairs.find(([kk]) => kk === k)
+    if (hit) return { key: hit[0], value: hit[1] }
+  }
+  return pairs.length ? { key: pairs[0][0], value: pairs[0][1] } : null
+}
+
 function nodeHasLabel(n: TopoNodeRaw, key: string, value: string): boolean {
   return n.labels?.[key] === value || n.selector?.[key] === value
 }
@@ -325,6 +347,7 @@ function TopoInner({ clusterID, namespaces }: Props) {
   const [loading, setLoading] = useState(true)
   const [focusId, setFocusId] = useState('')
   const [focusStack, setFocusStack] = useState<TopoFocus[]>([])
+  const [lock, setLock] = useState<TargetLock | null>(null)
   const [nodes, setNodes, onNodesChange] = useNodesState([])
   const [edges, setEdges, onEdgesChange] = useEdgesState([])
   const { fitView } = useReactFlow()
@@ -348,7 +371,14 @@ function TopoInner({ clusterID, namespaces }: Props) {
       .finally(() => setLoading(false))
   }, [clusterID, ns])
   useEffect(load, [load])
-  useEffect(() => { setFocusId(''); setFocusStack([]) }, [clusterID, ns])
+  useEffect(() => { setFocusId(''); setFocusStack([]) }, [clusterID])
+  // 目标锁定按集群持久化：换集群读对应那条，页面刷新后仍可直接定位
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(lockStorageKey(clusterID))
+      setLock(raw ? (JSON.parse(raw) as TargetLock) : null)
+    } catch { setLock(null) }
+  }, [clusterID])
 
   // 基础图：默认折叠 ReplicaSet（工作负载直接连 Pod）
   const baseView = useMemo(() => {
@@ -432,6 +462,34 @@ function TopoInner({ clusterID, namespaces }: Props) {
     setTimeout(() => { try { fitView({ padding: 0.06, minZoom: 0.25, maxZoom: 1.1, duration: 200 }) } catch { /* noop */ } }, 60)
   }, [fitView])
 
+  const saveLock = useCallback((next: TargetLock | null) => {
+    setLock(next)
+    try {
+      if (next) localStorage.setItem(lockStorageKey(clusterID), JSON.stringify(next))
+      else localStorage.removeItem(lockStorageKey(clusterID))
+    } catch { /* ignore */ }
+  }, [clusterID])
+
+  const locateLock = useCallback(() => {
+    if (!lock) return
+    setFocusId('')
+    if (ns !== 'all') setNs('all')
+    if (lock.kind === 'label') setFocusStack([{ kind: 'label', key: lock.key, value: lock.value }])
+    else setFocusStack([{ kind: 'node', id: lock.id }])
+  }, [lock, ns])
+
+  // 把当前焦点转成“锁定目标”：优先取标签(跨 Pod 重建/滚动更新稳定)，没有标签才退节点 id
+  const lockCurrentFocus = useCallback(() => {
+    const f = focusStack[focusStack.length - 1]
+    if (!f) return
+    if (f.kind === 'label') { saveLock({ kind: 'label', key: f.key, value: f.value }); return }
+    const n = baseView.nodes.find((x) => x.id === f.id)
+    if (!n) return
+    const lab = lockLabelOf(n)
+    if (lab) saveLock({ kind: 'label', key: lab.key, value: lab.value })
+    else saveLock({ kind: 'node', id: n.id, title: `${(KIND_META[n.kind] || { label: n.kind }).label} ${n.name}` })
+  }, [focusStack, baseView, saveLock])
+
   // 双击节点 → 以该节点为焦点开新拓扑图；双击标签节点 → 该标签标记的所有资源
   const enterFocus = useCallback((nodeId: string) => {
     const raw = view.nodes.find((n) => n.id === nodeId)
@@ -487,6 +545,15 @@ function TopoInner({ clusterID, namespaces }: Props) {
           <span className="k8s-res-title">资源拓扑</span>
           <span className="dim k8s-res-hint">双击节点：以它为焦点展开上下游 · 双击标签：该标签的所有资源</span>
           <span className="pill pill-sub">{loading ? '加载中…' : stats || '无数据'}</span>
+          {lock && (
+            <span className="pill pill-sub" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              已锁定 {lock.kind === 'label' ? `${lock.key}=${lock.value}` : lock.title}
+              <button className="btn-glass-soft btn-glass-soft-sm" style={{ padding: '0 6px' }} onClick={locateLock}
+                title="按该稳定标识直接定位回目标">定位</button>
+              <button className="btn-glass-soft btn-glass-soft-sm" style={{ padding: '0 6px' }} onClick={() => saveLock(null)}
+                title="解除目标锁定">解除</button>
+            </span>
+          )}
         </div>
         <div className="k8s-head-actions">
           <select className="input sel" value={ns} onChange={(e) => setNs(e.target.value)} style={{ width: 130 }}>
@@ -517,6 +584,8 @@ function TopoInner({ clusterID, namespaces }: Props) {
               onClick={() => setFocusStack((s) => s.slice(0, i + 1))}
               title="回到这一层焦点">{focusTitle(f)}</button>
           ))}
+          <button className="btn-glass-soft btn-glass-soft-sm" style={{ marginLeft: 'auto' }} onClick={lockCurrentFocus}
+            title="按当前焦点的标签锁定为稳定目标（Pod 重建 / 滚动更新 / 换节点后仍可一键定位）">锁定此目标</button>
         </div>
       )}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

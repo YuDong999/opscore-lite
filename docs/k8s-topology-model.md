@@ -66,3 +66,12 @@
 
 - 后端：`internal/kubernetes/topology.go`（`Manager.Topology`）
 - 前端：`web/src/modules/containers/k8s/TopologyPanel.tsx`
+
+## 目标锁定（稳定标识）
+
+- 锁定的是一个「逻辑目标」的标签选择器，例如 `app=nginx-test`。不是某个 Pod 实例。
+- 标识：clusterID（按集群存 localStorage）+ 标签 key/value；集群内唯一，跨 namespace 定位时自动切到「全部命名空间」。
+- 不随 Pod 重建、滚动更新、调度到其他节点变化：不使用 Pod 名 / Node 名 / UID / ReplicaSet hash。
+- 焦点视图里点「锁定此目标」→ 顶部出现「已锁定 ... 定位 / 解除」；刷新页面后点「定位」直接回到该标签的焦点视图。
+- 节点没有标签时退化为 node id 锁定（仅对不会重建的对象有意义）。
+- 选取标签优先级：`app.kubernetes.io/name` → `app` → `app.kubernetes.io/instance` → `k8s-app` → `app.kubernetes.io/component`，再取 selector/labels 的第一个。
