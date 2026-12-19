@@ -17,17 +17,24 @@ func InitPluginStore(c central.CentralStore) {
 	states, err := c.GetAllModuleStates()
 	if err != nil {
 		log.Printf("[module] load states: %v", err)
-		return
+		states = map[string]bool{}
 	}
 	activeMu.Lock()
 	activeMap = states
 	if activeMap == nil {
 		activeMap = map[string]bool{}
 	}
-	// 确保dbmanager模块默认活跃
-	activeMap["dbmanager"] = true
-	// 确保logmonitor(日志监控)模块默认活跃
-	activeMap["logmonitor"] = true
+	// 未显式停用过的插件一律默认启用：与 PluginList 的展示语义(未配置=启用)保持一致。
+	// 旧实现在这里只硬编码了 dbmanager / logmonitor, 新环境(central store 为空)下
+	// containers 等插件不在 activeMap → /api/manifest 把它们过滤掉 → 整个容器管理(含
+	// K8s 证书页)在控制台“消失”。显式存了 false 的插件仍保持停用。
+	for _, m := range coreModules {
+		if m.Group == "plugin" {
+			if _, ok := activeMap[m.ID]; !ok {
+				activeMap[m.ID] = true
+			}
+		}
+	}
 	activeMu.Unlock()
 }
 

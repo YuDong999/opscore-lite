@@ -40,7 +40,7 @@ func K8sBinaryPlanHandler(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	shape := probeInstallShape(target)
+	shape := probeInstallShape(b.Cluster, target)
 	if shape.Flavor != "binary" {
 		WriteJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("该集群安装形态为 %s, 二进制续签引擎仅对 binary 形态适用", shape.Flavor), "master": target, "install": shape})
 		return
@@ -85,7 +85,7 @@ func K8sBinaryRenewHandler(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	shape := probeInstallShape(target)
+	shape := probeInstallShape(b.Cluster, target)
 	if shape.Flavor != "binary" {
 		WriteJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("该集群安装形态为 %s, 二进制续签引擎仅对 binary 形态适用", shape.Flavor)})
 		return
@@ -128,7 +128,7 @@ func K8sBinaryRollbackHandler(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	shape := probeInstallShape(target)
+	shape := probeInstallShape(b.Cluster, target)
 	if shape.Flavor != "binary" {
 		WriteJSON(w, map[string]any{"ok": false, "error": "非 binary 形态, 无可回滚备份"})
 		return

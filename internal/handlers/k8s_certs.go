@@ -9,6 +9,7 @@ package handlers
 //   POST /api/plugins/containers/k8s/certs/renew  {cluster, confirm:"renew-certs"} → 续签(renew all + 重启控制面 + 刷 kubeconfig)
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -19,12 +20,14 @@ import (
 	"time"
 
 	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/yaml"
 )
 
 // certFile 一份证书的体检结果
 type certFile struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
+	Rel     string `json:"rel"` // 相对证书目录的路径 —— 跨环境(不同 certDir 前缀)稳定的证书唯一标识
 	Type    string `json:"type"` // ca / leaf / etcd / apiserver / kubeletClient ...
 	Expires string `json:"expires"` // ISO8601
 	Remain  string `json:"remain"`  // 人类可读剩余, 如 "3d 12h"
@@ -58,7 +61,7 @@ func K8sCertsInspectHandler(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	shape := probeInstallShape(target)
+	shape := probeInstallShape(cluster, target)
 	if shape.CertDir == "" {
 		WriteJSON(w, map[string]any{"ok": false, "error": "master 上未检测到证书目录(/etc/kubernetes/pki 或 /etc/kubernetes/ssl)", "master": target, "install": shape})
 		return
@@ -106,7 +109,7 @@ func K8sCertsRenewHandler(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	shape := probeInstallShape(target)
+	shape := probeInstallShape(b.Cluster, target)
 	if shape.Flavor != "kubeadm" {
 		WriteJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("检测到非 kubeadm 安装(flavor=%s), kubeadm certs renew 不可用; 请按该集群的安装方式手动轮换证书", shape.Flavor), "master": target, "install": shape})
 		return
@@ -147,11 +150,15 @@ func K8sCertsRenewHandler(w http.ResponseWriter, r *http.Request) {
 //   落库 MasterHost(显式, 可信) → apiserver 地址反查主机清单(命中即落库回填) → 本机(如实上报)。
 // 绝不猜错目标: 反查不到不猜, 退本机并说明。
 func resolveClusterMaster(cluster string) (masterTarget, error) {
-	// 1. 落库 MasterHost 优先
+	// 1. 落库 MasterHost 优先(必须是本环境主机清单里仍存在的 hostID；跨环境拷贝数据后旧
+	//    hostID 可能失效 → 丢弃并继续 apiserver 反查, 而不是拿失效 ID 硬报“证书不可见”)
 	if cs := k8sListClusters(); len(cs) > 0 {
 		if c := k8sFindCluster(cs, cluster); c != nil {
 			if c.MasterHost != "" {
-				return masterTarget{Mode: "ssh", HostID: c.MasterHost, Reason: "使用落库 masterHost=" + c.MasterHost}, nil
+				if hostExistsInInventory(c.MasterHost) {
+					return masterTarget{Mode: "ssh", HostID: c.MasterHost, Reason: "使用落库 masterHost=" + c.MasterHost}, nil
+				}
+				log.Printf("[K8S] 集群 %s 的 masterHost=%s 不在本环境主机清单, 丢弃并重新反查", cluster, c.MasterHost)
 			}
 		}
 	}
@@ -169,7 +176,7 @@ func resolveClusterMaster(cluster string) (masterTarget, error) {
 	// 3. 复用统一反查(与注册同源); 命中即落库回填, 下次直接走落库值(确定性)
 	if hostID := locateMasterHost(server); hostID != "" {
 		if cs := k8sListClusters(); len(cs) > 0 {
-			if c := k8sFindCluster(cs, cluster); c != nil && c.MasterHost == "" {
+			if c := k8sFindCluster(cs, cluster); c != nil && c.MasterHost != hostID {
 				c.MasterHost = hostID
 				if serr := k8sUpsertCluster(*c); serr != nil {
 					log.Printf("[K8S] 回填 masterHost=%s 失败: %v", hostID, serr)
@@ -179,6 +186,19 @@ func resolveClusterMaster(cluster string) (masterTarget, error) {
 		return masterTarget{Mode: "ssh", HostID: hostID, Reason: "apiserver " + server + " 反查主机 " + hostID + " 命中, 已落库回填"}, nil
 	}
 	return t, nil
+}
+
+// hostExistsInInventory 判断主机 ID 是否还在当前环境的 Ansible 主机清单中。
+func hostExistsInInventory(id string) bool {
+	if ansibleMgr == nil {
+		return false
+	}
+	for _, h := range ansibleMgr.ListHosts() {
+		if h.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // kubeconfigServer 从 kubeconfig YAML 提取当前 context 指向的 cluster.server, 无则取第一个。
@@ -213,7 +233,8 @@ type installShape struct {
 }
 
 // probeInstallShape 在目标机一次探明安装形态: 判据动态化, 兼容 kubeadm 与二进制部署的差异目录。
-func probeInstallShape(t masterTarget) installShape {
+// 两个常见目录都找不到时, 回退读 kubeadm-config 的 certificatesDir(不同环境可自定义证书目录)。
+func probeInstallShape(cluster string, t masterTarget) installShape {
 	out, _ := runOnMaster(t, []string{"sh", "-c",
 		`k=$(command -v kubeadm 2>/dev/null); m=no; [ -f /etc/kubernetes/manifests/kube-apiserver.yaml ] && m=yes; s=no; systemctl list-unit-files kube-apiserver.service 2>/dev/null | grep -q 'kube-apiserver.service' && s=yes; d=""; for x in /etc/kubernetes/pki /etc/kubernetes/ssl; do [ -d "$x" ] && d="$x" && break; done; printf '%s|%s|%s|%s' "$k" "$m" "$s" "$d"`})
 	sh := installShape{}
@@ -228,7 +249,48 @@ func probeInstallShape(t masterTarget) installShape {
 	default:
 		sh.Flavor = "unknown"
 	}
+	if sh.CertDir == "" {
+		if d := kubeadmConfigCertDir(cluster); d != "" {
+			if out, err := runOnMaster(t, []string{"sh", "-c", `[ -d ` + shellQuote(d) + ` ] && echo yes`}); err == nil && strings.TrimSpace(out) == "yes" {
+				sh.CertDir = d
+				if sh.Flavor == "unknown" {
+					sh.Flavor = "kubeadm"
+				}
+			}
+		}
+	}
 	return sh
+}
+
+// kubeadmConfigCertDir 从集群 kube-system/kubeadm-config 的 ClusterConfiguration 读 certificatesDir。
+// 有的环境不把证书放默认路径; API 里的这份 ClusterConfiguration 是权威值。
+func kubeadmConfigCertDir(cluster string) string {
+	if k8sMgr == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	y, err := k8sMgr.GetResourceYAML(ctx, cluster, "configmaps", "kube-system", "kubeadm-config")
+	if err != nil {
+		return ""
+	}
+	var cm struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if yaml.Unmarshal([]byte(y), &cm) != nil {
+		return ""
+	}
+	cc, ok := cm.Data["ClusterConfiguration"]
+	if !ok || strings.TrimSpace(cc) == "" {
+		return ""
+	}
+	var cfg struct {
+		CertificatesDir string `yaml:"certificatesDir"`
+	}
+	if yaml.Unmarshal([]byte(cc), &cfg) != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.CertificatesDir)
 }
 
 // ===== 证书体检 (SSH/本地执行) =====
@@ -246,6 +308,12 @@ func inspectMasterCerts(t masterTarget, sh installShape) ([]certFile, error) {
 	}
 	lines := strings.Split(out, "\n")
 	certs := []certFile{}
+	addCert := func(c certFile) {
+		if rel, rerr := filepath.Rel(d, c.Path); rerr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			c.Rel = filepath.ToSlash(rel)
+		}
+		certs = append(certs, c)
+	}
 	saMode := false
 	for _, ln := range lines {
 		ln = strings.TrimSpace(ln)
@@ -259,15 +327,15 @@ func inspectMasterCerts(t masterTarget, sh installShape) ([]certFile, error) {
 		info, ierr := inspectOneCert(t, ln)
 		if saMode {
 			if strings.HasSuffix(ln, "sa.pub") {
-				certs = append(certs, certFile{Name: "sa.pub", Path: ln, Type: "sa-public-key", Expires: "-", Remain: "非x509(ServiceAccount 签名公钥)", Issuer: "-", Sha1: "-"})
+				addCert(certFile{Name: "sa.pub", Path: ln, Type: "sa-public-key", Expires: "-", Remain: "非x509(ServiceAccount 签名公钥)", Issuer: "-", Sha1: "-"})
 			}
 			continue
 		}
 		if ierr != nil {
-			certs = append(certs, certFile{Name: filepath.Base(ln), Path: ln, Type: classifyCert(ln), Expires: "-", Remain: ierr.Error(), Issuer: "-", Sha1: "-"})
+			addCert(certFile{Name: filepath.Base(ln), Path: ln, Type: classifyCert(ln), Expires: "-", Remain: ierr.Error(), Issuer: "-", Sha1: "-"})
 			continue
 		}
-		certs = append(certs, info)
+		addCert(info)
 	}
 	if len(certs) == 0 {
 		return nil, fmt.Errorf("master(%s) 上 %s 未发现证书文件, 请确认该主机确实是控制面节点", t.describe(), d)

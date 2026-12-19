@@ -11,6 +11,8 @@ import { Modal } from '../../../components/common/Modal'
 interface CertRow {
   name: string
   path: string
+  /** 相对证书目录的路径(后端给出，跨环境稳定的证书标识) */
+  rel?: string
   type: string
   expires: string
   remain: string
@@ -152,6 +154,7 @@ export default function K8sCertsModal({ cluster, clusterName, onClose, onMsg }: 
     })
   }
   const relCertPath = (c: CertRow): string => {
+    if (c.rel) return c.rel
     const base = (data?.kubePath || '').replace(/\/+$/, '')
     return base && c.path.startsWith(base + '/') ? c.path.slice(base.length + 1) : c.path
   }
