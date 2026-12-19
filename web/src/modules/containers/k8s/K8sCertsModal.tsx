@@ -11,8 +11,6 @@ import { Modal } from '../../../components/common/Modal'
 interface CertRow {
   name: string
   path: string
-  /** 相对证书目录的路径(后端给出，跨环境稳定的证书标识) */
-  rel?: string
   type: string
   expires: string
   remain: string
@@ -131,33 +129,6 @@ export default function K8sCertsModal({ cluster, clusterName, onClose, onMsg }: 
   const [rbTarget, setRbTarget] = useState<string | null>(null)
   const [rbConfirmText, setRbConfirmText] = useState('')
   const [binErr, setBinErr] = useState('')
-
-  // ── 证书锁定 ────────────────────────────────────────────────────────────────
-  // 稳定标识 = 集群 + 证书相对路径（如 apiserver.crt / etcd/server.crt）：
-  // 不依赖 master 主机、IP、kubeadm/binary 的绝对目录前缀，换 master 或迁移后仍可直接定位同一份证书。
-  const certLockKey = `k8s-cert-lock:v1:${cluster}`
-  const [locked, setLocked] = useState<string[]>([])
-  const [onlyLocked, setOnlyLocked] = useState(false)
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(certLockKey)
-      const arr = raw ? JSON.parse(raw) : []
-      setLocked(Array.isArray(arr) ? arr.filter((x: unknown) => typeof x === 'string') : [])
-    } catch { setLocked([]) }
-    setOnlyLocked(false)
-  }, [certLockKey])
-  const toggleCertLock = (rel: string) => {
-    setLocked((prev) => {
-      const next = prev.includes(rel) ? prev.filter((x) => x !== rel) : [...prev, rel]
-      try { localStorage.setItem(certLockKey, JSON.stringify(next)) } catch { /* ignore */ }
-      return next
-    })
-  }
-  const relCertPath = (c: CertRow): string => {
-    if (c.rel) return c.rel
-    const base = (data?.kubePath || '').replace(/\/+$/, '')
-    return base && c.path.startsWith(base + '/') ? c.path.slice(base.length + 1) : c.path
-  }
 
   const load = async () => {
     setBusy(true)
@@ -280,7 +251,7 @@ export default function K8sCertsModal({ cluster, clusterName, onClose, onMsg }: 
   const plan = planRes?.ok ? planRes.plan || [] : []
 
   return (
-    <Modal maxWidth={1000} onClose={() => { if (!busy && !planBusy) onClose() }} closeOnOverlay={!busy && !planBusy}
+    <Modal maxWidth={900} onClose={() => { if (!busy && !planBusy) onClose() }} closeOnOverlay={!busy && !planBusy}
       style={{ width: '94vw', maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}
       title={<>证书管理 — {clusterName}</>}
       headRight={
@@ -325,27 +296,16 @@ export default function K8sCertsModal({ cluster, clusterName, onClose, onMsg }: 
                   : soon.length > 0
                     ? <span className="badge badge-warn">{soon.length} 份30天内到期</span>
                     : <span className="badge badge-ok">全部健康</span>}
-                {locked.length > 0 && (
-                  <>
-                    <span className="badge" title={`锁定标识：${cluster} + 证书相对路径\n${locked.join('\n')}`}>已锁定 {locked.length} 份</span>
-                    <label className="dim" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: '0.6875rem', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={onlyLocked} onChange={(e) => setOnlyLocked(e.target.checked)} /> 只看锁定
-                    </label>
-                  </>
-                )}
               </div>
 
               <div className="table-wrap">
                 <table className="data-table" style={{ fontSize: '0.8125rem' }}>
                   <thead><tr>
-                    <th style={{ width: 195 }}>证书</th><th style={{ width: 80 }}>类型</th><th style={{ width: 190 }}>路径</th><th style={{ width: 150 }}>到期时间</th><th style={{ width: 56 }}>剩余</th><th style={{ width: 90 }}>签发者</th><th style={{ width: 40 }}>SHA1</th><th style={{ width: 48 }}>锁定</th>
+                    <th>证书</th><th>类型</th><th>路径</th><th>到期时间</th><th>剩余</th><th>签发者</th><th>SHA1</th>
                   </tr></thead>
                   <tbody>
-                    {(data.certs || []).filter((c) => !onlyLocked || locked.includes(relCertPath(c))).map((c, i) => {
-                      const rel = relCertPath(c)
-                      const isLocked = locked.includes(rel)
-                      return (
-                      <tr key={i} title={c.path} style={isLocked ? { background: 'color-mix(in srgb, var(--accent) 8%, transparent)' } : undefined}>
+                    {(data.certs || []).map((c, i) => (
+                      <tr key={i} title={c.path}>
                         <td className="mono">{c.name}</td>
                         <td>{TYPE_LABEL[c.type] || c.type}</td>
                         <td className="mono dim" style={{ fontSize: '0.6875rem', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.path}</td>
@@ -353,15 +313,8 @@ export default function K8sCertsModal({ cluster, clusterName, onClose, onMsg }: 
                         <td style={{ fontWeight: c.remain.startsWith('已过期') ? 700 : undefined, color: remainColor(c.remain) }}>{c.remain}</td>
                         <td className="dim" style={{ fontSize: '0.6875rem', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={c.issuer}>{c.issuer}</td>
                         <td className="mono dim" style={{ fontSize: '0.625rem' }}>{c.sha1}</td>
-                        <td style={{ padding: '0.25rem' }}>
-                          <button type="button" className="btn-glass-soft btn-glass-soft-sm"
-                            style={{ padding: '0 5px', fontSize: '0.625rem' }}
-                            title={isLocked ? '解除证书锁定' : `锁定此证书（标识：${cluster} + ${rel}），换 master / 重装后仍可按它直接定位`}
-                            onClick={() => toggleCertLock(rel)}>{isLocked ? '已锁' : '锁定'}</button>
-                        </td>
                       </tr>
-                      )
-                    })}
+                    ))}
                   </tbody>
                 </table>
               </div>
