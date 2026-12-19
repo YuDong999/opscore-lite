@@ -174,7 +174,14 @@ func resolveClusterMaster(cluster string) (masterTarget, error) {
 		return t, fmt.Errorf("kubeconfig 中未找到 server 地址")
 	}
 	// 3. 复用统一反查(与注册同源); 命中即落库回填, 下次直接走落库值(确定性)
-	if hostID := locateMasterHost(server); hostID != "" {
+	//    apiserver 是 VIP/DNS 时地址反查会 miss, 再用控制面 Node 的 InternalIP/名称兜底反查
+	hostID := locateMasterHost(server)
+	via := "apiserver " + server + " 反查"
+	if hostID == "" {
+		hostID = locateMasterHostByNodes(cluster)
+		via = "集群控制面 Node 地址反查"
+	}
+	if hostID != "" {
 		if cs := k8sListClusters(); len(cs) > 0 {
 			if c := k8sFindCluster(cs, cluster); c != nil && c.MasterHost != hostID {
 				c.MasterHost = hostID
@@ -183,9 +190,39 @@ func resolveClusterMaster(cluster string) (masterTarget, error) {
 				}
 			}
 		}
-		return masterTarget{Mode: "ssh", HostID: hostID, Reason: "apiserver " + server + " 反查主机 " + hostID + " 命中, 已落库回填"}, nil
+		return masterTarget{Mode: "ssh", HostID: hostID, Reason: via + "主机 " + hostID + " 命中, 已落库回填"}, nil
 	}
 	return t, nil
+}
+
+// locateMasterHostByNodes 兜底: apiserver 地址(VIP/DNS)反查主机清单 miss 时,
+// 用集群控制面 Node 的 InternalIP / 名称去主机清单匹配(常见: apiserver 是 DNS 而节点 IP 在清单里)。
+func locateMasterHostByNodes(cluster string) string {
+	if k8sMgr == nil || ansibleMgr == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	rows, err := k8sMgr.ListResources(ctx, cluster, "nodes", "")
+	if err != nil {
+		return ""
+	}
+	hosts := ansibleMgr.ListHosts()
+	for _, row := range rows {
+		roles, _ := row["roles"].(string)
+		if !strings.Contains(roles, "control-plane") && !strings.Contains(roles, "master") {
+			continue
+		}
+		ip, _ := row["internalIP"].(string)
+		name, _ := row["name"].(string)
+		for _, h := range hosts {
+			if (ip != "" && strings.EqualFold(h.Addr, ip)) ||
+				(name != "" && (strings.EqualFold(h.Hostname, name) || strings.EqualFold(h.Alias, name) || strings.EqualFold(h.ID, name))) {
+				return h.ID
+			}
+		}
+	}
+	return ""
 }
 
 // hostExistsInInventory 判断主机 ID 是否还在当前环境的 Ansible 主机清单中。
