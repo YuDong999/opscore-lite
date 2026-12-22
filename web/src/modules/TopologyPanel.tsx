@@ -232,15 +232,21 @@ function buildLaneLayout(view: RawGraph, data: Topology | null) {
 
 function NetTopoNode({ data }: { data: any }) {
   const meta = KIND_META[data.kind as NetKind] || { label: data.kind, color: 'var(--accent)' }
+  const current = !!data.current
   return (
     <div style={{
-      background: 'var(--surface-solid)', border: '1px solid var(--border)', borderLeft: `4px solid ${meta.color}`,
+      background: current ? 'color-mix(in srgb, var(--accent) 9%, var(--surface-solid))' : 'var(--surface-solid)',
+      border: current ? '1.5px solid var(--accent)' : '1px solid var(--border)',
+      borderLeft: `4px solid ${meta.color}`,
       borderRadius: 6, width: NODE_W, fontSize: 11.5, overflow: 'hidden',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.12)', cursor: 'pointer',
+      boxShadow: current ? '0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent)' : '0 1px 3px rgba(0,0,0,0.12)',
+      cursor: 'pointer',
     }}>
       <div style={{ padding: '2px 6px 0', display: 'flex', alignItems: 'center', gap: 5 }}>
         <span style={{ fontSize: 9.5, fontWeight: 700, color: meta.color, letterSpacing: '.02em' }}>{meta.label}</span>
-        <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>{data.status}</span>
+        <span style={{ marginLeft: 'auto', fontSize: current ? 9.5 : 10, fontWeight: current ? 700 : 400, color: current ? 'var(--accent)' : 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+          {current ? '当前主机' : data.status}
+        </span>
       </div>
       <div style={{ padding: '1px 6px 0', fontWeight: 650, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
         title={data.name}>{data.name}</div>
@@ -275,11 +281,18 @@ function LaneHead({ data }: { data: { title: string; sub?: string; count: number
 }
 
 function Handles() {
-  const s = { width: 6, height: 6, background: 'var(--accent)' }
+  // 四个面都放 source / target 隐形 handle，供边按两点最短原则自动选出发点/落点
+  const s = { width: 4, height: 4, minWidth: 0, minHeight: 0, border: 'none', background: 'transparent', opacity: 0, pointerEvents: 'none' as const }
   return (
     <>
-      <Handle type="source" position={Position.Right} style={{ ...s, right: -3 }} />
-      <Handle type="target" position={Position.Left} style={{ ...s, left: -3 }} />
+      <Handle id="s-r" type="source" position={Position.Right} style={{ ...s, right: -2 }} />
+      <Handle id="s-l" type="source" position={Position.Left} style={{ ...s, left: -2 }} />
+      <Handle id="s-t" type="source" position={Position.Top} style={{ ...s, top: -2 }} />
+      <Handle id="s-b" type="source" position={Position.Bottom} style={{ ...s, bottom: -2 }} />
+      <Handle id="t-l" type="target" position={Position.Left} style={{ ...s, left: -2 }} />
+      <Handle id="t-r" type="target" position={Position.Right} style={{ ...s, right: -2 }} />
+      <Handle id="t-t" type="target" position={Position.Top} style={{ ...s, top: -2 }} />
+      <Handle id="t-b" type="target" position={Position.Bottom} style={{ ...s, bottom: -2 }} />
     </>
   )
 }
@@ -300,6 +313,20 @@ function edgeVisual(type: string) {
     data: { baseOpacity: st.opacity, baseWidth: st.width },
     markerEnd: { type: MarkerType.ArrowClosed, width: 9, height: 9, color: st.color } as any,
   }
+}
+
+// 两点最短: 按两节点相对位置选最近的一对面(左右或上下)
+function pickHandles(from: { x: number; y: number }, to: { x: number; y: number }) {
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0
+      ? { sourceHandle: 's-r', targetHandle: 't-l' }
+      : { sourceHandle: 's-l', targetHandle: 't-r' }
+  }
+  return dy >= 0
+    ? { sourceHandle: 's-b', targetHandle: 't-t' }
+    : { sourceHandle: 's-t', targetHandle: 't-b' }
 }
 
 // ===== 目录树（保留原 tree /F 视图） =====
@@ -403,12 +430,17 @@ function TopoInner() {
         id: n.id,
         position: pos.get(n.id) || { x: 0, y: 0 },
         type: 'netTopo',
-        data: { kind: n.kind, name: n.name, status: n.status, sub: n.sub, chips: n.chips },
+        data: {
+          kind: n.kind, name: n.name, status: n.status, sub: n.sub, chips: n.chips,
+          current: n.kind === 'self' || n.kind === 'entity',
+        },
       })),
       ...headers,
     ]
     const flowEdges: Edge[] = rawView.edges.map((e, i) => ({
-      id: 'e' + i, source: e.from, target: e.to, ...edgeVisual(e.type),
+      id: 'e' + i, source: e.from, target: e.to,
+      ...pickHandles(pos.get(e.from) || { x: 0, y: 0 }, pos.get(e.to) || { x: 0, y: 0 }),
+      ...edgeVisual(e.type),
     }))
     setNodes(flowNodes)
     setEdges(flowEdges)
@@ -637,6 +669,10 @@ function TopoInner() {
                   {KIND_META[k].label} <span className="dim">{kindCounts.get(k)}</span>
                 </span>
               ))}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ width: 10, height: 10, borderRadius: 2, border: '2px solid var(--accent)', background: 'color-mix(in srgb, var(--accent) 9%, var(--surface-solid))', display: 'inline-block' }} />
+                当前主机
+              </span>
               <span style={{ width: 1, height: 12, background: 'var(--border)' }} />
               {(['route', 'iface', 'uplink', 'reach'] as const).map((t) => (
                 <span key={t} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
